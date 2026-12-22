@@ -39,6 +39,14 @@ XL_CHART_TYPES = {
 }
 
 
+# PowerPoint renames an unsaved presentation after its first title, so remember the window behind each name.
+_unsaved: dict[str, int] = {}
+
+
+def _window_of(pres: Any) -> int:
+    return int(pres.Windows(1).HWND) if pres.Windows.Count else 0
+
+
 def _get_ppt_and_pres(pres_name: str | None = None) -> tuple[Any, Any]:
     app = get_active_app("PowerPoint.Application")
     if app is None:
@@ -52,7 +60,14 @@ def _get_ppt_and_pres(pres_name: str | None = None) -> tuple[Any, Any]:
         for i in range(1, app.Presentations.Count + 1):
             p = app.Presentations(i)
             if p.Name.lower() == target or str(getattr(p, "FullName", "")).lower() == target:
+                if not p.Path:
+                    _unsaved[target] = _window_of(p)
                 return app, p
+        if target in _unsaved:
+            decks = [app.Presentations(i) for i in range(1, app.Presentations.Count + 1)]
+            renamed = [p for p in decks if _window_of(p) == _unsaved[target]]
+            if len(renamed) == 1:
+                return app, renamed[0]
         raise FileNotFoundError(f"PowerPoint presentation not open: {pres_name}")
     return app, app.ActivePresentation
 
@@ -517,8 +532,8 @@ def _ppt_edit_master_sync(
             major = master.Theme.ThemeFontScheme.MajorFont
             minor = master.Theme.ThemeFontScheme.MinorFont
             if font_zh:
-                major(2).Name = font_zh  # ea
-                minor(2).Name = font_zh
+                major(3).Name = font_zh  # 1 latin, 2 complex script, 3 east asian
+                minor(3).Name = font_zh
             if font_en:
                 major(1).Name = font_en  # latin
                 minor(1).Name = font_en

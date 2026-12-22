@@ -149,7 +149,12 @@ async def run_agent_turn(
             office_status = {"error": str(exc)}
         if host:
             office_status = scope_status(office_status, host, doc)
-        system_prompt = build_system_prompt(list_skills(), office_status, list_files("all").get("files", []))
+        system_prompt = build_system_prompt(
+            list_skills(),
+            office_status,
+            list_files("all").get("files", []),
+            getattr(cfg, f"instructions_{host}", "") if host else "",
+        )
         if host:
             system_prompt += "\n\n" + describe_scope(host, doc)
 

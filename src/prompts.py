@@ -8,6 +8,7 @@ def build_system_prompt(
     skills: list[dict[str, Any]],
     office_status: dict[str, Any],
     files_list: list[dict[str, Any]],
+    instructions: str = "",
 ) -> str:
     sections: list[str] = [
         """You are **toolmen-offic-agent**, a Windows local AI assistant with native Microsoft Office COM (`pywin32`) access to **Word, PowerPoint, and Excel** (works across Office 2010–2024 perpetual including Office 2019, and Microsoft 365 Desktop), plus **PyMuPDF + Chandra OCR** for PDF reading.
@@ -65,6 +66,12 @@ def build_system_prompt(
             if content:
                 skill_blocks.append(f"### Skill: {s['name']}\n{content}")
         if skill_blocks:
-            sections.append("## Active Skills\n" + "\n\n".join(skill_blocks))
+            sections.append(
+                "## Active Skills\nWhen the user writes `/skill-name`, do what that skill says for this request.\n\n"
+                + "\n\n".join(skill_blocks)
+            )
+
+    if instructions:
+        sections.append(f"## The User's Standing Instructions\nFollow these in every reply here:\n{instructions}")
 
     return "\n\n".join(sections)

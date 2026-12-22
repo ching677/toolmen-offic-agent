@@ -181,6 +181,11 @@
   .approval .row-btns button { padding: 5px 11px; }
   .composer-tools { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
   .composer-tools select { width: auto; max-width: 100%; padding: 3px 6px; font-size: 11px; }
+  .composer { position: relative; }
+  .slash { position: absolute; left: 10px; right: 10px; bottom: 100%; max-height: 230px; overflow-y: auto; z-index: 30; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-2); box-shadow: 0 6px 20px rgba(0,0,0,.3); }
+  .slash button { display: block; width: 100%; padding: 7px 10px; text-align: left; border-radius: 0; }
+  .slash button.current { background: var(--accent); color: #fff; }
+  .slash small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: .7; }
   .goto { color: var(--accent); cursor: pointer; text-decoration: underline dotted; }
   .rev { border-bottom: 1px solid var(--border); padding: 9px 0; font-size: 12px; overflow-wrap: anywhere; }
   .rev small { color: var(--text-muted); display: block; margin-bottom: 3px; }
@@ -263,10 +268,11 @@
       <div id="messages"></div>
     </div>
     <div class="composer">
+      <div class="slash hidden" id="slashMenu"></div>
       <div class="composer-row">
         <input type="file" id="chatFileInput" class="hidden" multiple />
         <button class="icon-btn btn-outline" id="btnAttach" title="Upload file">📎</button>
-        <textarea id="chatInput" placeholder="輸入指令… (Enter 送出, Shift+Enter 換行)"></textarea>
+        <textarea id="chatInput" placeholder="輸入指令…"></textarea>
         <button class="btn-primary" id="btnSend">送出</button>
         <button class="btn-danger hidden" id="btnStop">停止</button>
       </div>
@@ -275,6 +281,7 @@
           <option value="ask">✋ 修改前詢問</option>
           <option value="auto">⚡ 自動修改</option>
         </select>
+        <select id="modelSelect" title="這台電腦要用的模型"></select>
       </div>
     </div>
     <div class="footer">
@@ -329,6 +336,18 @@
         <div style="display:flex;gap:8px;align-items:center;margin-top:4px;">
           <button class="btn-outline" id="btnTestConn">測試 LiteLLM 連線</button>
           <span class="hint" id="testConnStatus"></span>
+        </div>
+      </div>
+
+      <div class="section">
+        <h3 id="instructionsTitle">固定指示</h3>
+        <div class="field">
+          <textarea id="cfgInstructions" rows="4" placeholder="例如：內文用標楷體 12 級，回答一律用繁體中文"></textarea>
+          <div class="hint">在這個程式的每一次對話都會照做。</div>
+        </div>
+        <div class="switch-row hidden" id="autoOpenRow">
+          <input type="checkbox" id="cfgAutoOpen" />
+          <label for="cfgAutoOpen" style="margin:0;font-size:12px;">打開這個檔案時，自動開啟側邊欄（設定會存在檔案裡，記得存檔）</label>
         </div>
       </div>
 
@@ -564,7 +583,12 @@
     $("tabSettings").classList.toggle("active", tab === "settings");
     $("sessionDropdown").classList.add("hidden");
     if (tab === "files") loadFiles();
-    if (tab === "settings") { loadConfig(); loadSkills(); }
+    if (tab === "settings") {
+      loadConfig();
+      loadSkills();
+      $("autoOpenRow").classList.toggle("hidden", !docSettings());
+      $("cfgAutoOpen").checked = !!docSettings()?.get(AUTO_OPEN);
+    }
   }
 
   function applyTheme(theme) {
@@ -635,7 +659,7 @@
     $("currentSessionLabel").textContent = curName;
     const cur = state.currentSession;
     $("chatInput").placeholder =
-      `輸入指令… (只會修改 ${HOST_LABELS[state.host]}${cur?.doc ? `：${cur.doc.name}` : ""})`;
+      `輸入指令… (只會修改 ${HOST_LABELS[state.host]}${cur?.doc ? `：${cur.doc.name}` : ""}，打 / 選技能)`;
     $("sessionList").innerHTML = state.sessions.map((s) => `
       <button class="dropdown-item ${s.id === curId ? "current" : ""}" data-sid="${escHtml(s.id)}">
         <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escHtml(s.name)}</span>
@@ -1247,11 +1271,83 @@
     $("cfgSearchKey").value = cfg.web_search_api_key || "";
     $("cfgAllowRawCom").checked = !!cfg.allow_raw_com_exec;
     $("permMode").value = cfg.permission_mode;
+    $("cfgInstructions").value = cfg[`instructions_${state.host}`] || "";
+    $("instructionsTitle").textContent = `給 ${HOST_LABELS[state.host]} 的固定指示`;
+    renderModels();
     renderFooter();
+  }
+
+  function renderModels() {
+    const current = state.config.chat_model;
+    const names = [...new Set([current, ...(state.models || [])])];
+    $("modelSelect").innerHTML = names.map((m) => `<option>${escHtml(m)}</option>`).join("");
+    $("modelSelect").value = current;
+  }
+
+  async function loadModels() {
+    const result = await api("/api/config/test", { method: "POST" }).catch(() => ({}));
+    if (result.ok) state.models = result.models;
+    renderModels();
+  }
+
+  // Office keeps this in the file itself and opens our pane (see TaskpaneId in the manifests) with it.
+  const AUTO_OPEN = "Office.AutoShowTaskpaneWithDocument";
+  const docSettings = () => window.Office?.context?.document?.settings;
+
+  function setAutoOpen(on) {
+    const settings = docSettings();
+    if (on) settings.set(AUTO_OPEN, true);
+    else settings.remove(AUTO_OPEN);
+    return new Promise((resolve, reject) => settings.saveAsync((r) =>
+      (r.status === "succeeded" ? resolve() : reject(new Error(r.error?.message || "無法寫入檔案")))));
+  }
+
+  // --- "/" lists the skills ---
+  const slash = { items: [], at: 0 };
+
+  function closeSlash() {
+    slash.items = [];
+    $("slashMenu").classList.add("hidden");
+  }
+
+  async function updateSlash() {
+    const typedNow = () => $("chatInput").value.slice(0, $("chatInput").selectionStart).match(/(?:^|\s)\/([^\s\/]*)$/);
+    const all = typedNow() ? await api("/api/skills").catch(() => []) : [];
+    const typed = typedNow(); // it may have changed while loading
+    if (!typed) return closeSlash();
+    slash.items = all.filter((s) => s.name.toLowerCase().includes(typed[1].toLowerCase()));
+    slash.at = 0;
+    if (!all.length) $("slashMenu").innerHTML = `<div class="hint" style="padding:8px 10px;">還沒有技能，可以在 ⚙ 設定裡新增。</div>`;
+    else if (!slash.items.length) return closeSlash();
+    else renderSlash();
+    $("slashMenu").classList.remove("hidden");
+  }
+
+  function renderSlash() {
+    $("slashMenu").innerHTML = slash.items.map((s, i) =>
+      `<button class="${i === slash.at ? "current" : ""}" data-slash="${i}">/${escHtml(s.name)}<small>${escHtml(s.preview)}</small></button>`).join("");
+    $("slashMenu").querySelector(".current")?.scrollIntoView({ block: "nearest" });
+  }
+
+  function pickSlash(i) {
+    const box = $("chatInput");
+    const before = box.value.slice(0, box.selectionStart).replace(/\/[^\s\/]*$/, `/${slash.items[i].name} `);
+    box.value = before + box.value.slice(box.selectionStart);
+    box.selectionStart = box.selectionEnd = before.length;
+    closeSlash();
+    box.focus();
+  }
+
+  function slashKey(e) {
+    if (e.key === "Escape") return closeSlash();
+    if (e.key === "Enter" || e.key === "Tab") return pickSlash(slash.at);
+    slash.at = (slash.at + (e.key === "ArrowDown" ? 1 : slash.items.length - 1)) % slash.items.length;
+    renderSlash();
   }
 
   async function saveConfigFromUI() {
     const payload = {
+      [`instructions_${state.host}`]: $("cfgInstructions").value.trim(),
       litellm_base_url: $("cfgBaseUrl").value.trim(),
       litellm_api_key: $("cfgApiKey").value.trim(),
       chat_model: $("cfgChatModel").value.trim(),
@@ -1273,6 +1369,7 @@
       body: JSON.stringify(payload),
     });
     renderFooter();
+    loadModels();
     toast("設定已儲存");
   }
 
@@ -1373,8 +1470,37 @@
   };
   $("btnSend").onclick = () => sendMessage();
   $("btnStop").onclick = stopGeneration;
+  $("chatInput").addEventListener("input", updateSlash);
+  $("chatInput").addEventListener("blur", () => setTimeout(closeSlash, 150));
+  $("slashMenu").addEventListener("mousedown", (e) => {
+    e.preventDefault();
+    const item = e.target.closest("[data-slash]");
+    if (item) pickSlash(Number(item.dataset.slash));
+  });
+  $("modelSelect").onchange = async (e) => {
+    try {
+      state.config = await postJson("/api/config", { chat_model: e.target.value });
+      $("cfgChatModel").value = state.config.chat_model;
+      renderFooter();
+    } catch (err) {
+      renderModels();
+      toast(`沒有切換：${err.message}`, true);
+    }
+  };
+  $("cfgAutoOpen").onchange = async (e) => {
+    try {
+      await setAutoOpen(e.target.checked);
+    } catch (err) {
+      e.target.checked = !e.target.checked;
+      toast(`沒有儲存：${err.message}`, true);
+    }
+  };
   $("chatInput").addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey) {
+    if (slash.items.length && !e.isComposing && ["ArrowDown", "ArrowUp", "Enter", "Tab", "Escape"].includes(e.key)) {
+      e.preventDefault();
+      return slashKey(e);
+    }
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
       sendMessage();
     }
@@ -1487,6 +1613,7 @@
     await refreshDocument();
     await loadSessions();
     await refreshOfficeStatus();
+    loadModels();
     state.pollTimer = setInterval(() => {
       if (state.followMode && !document.hidden && !state.isStreaming) {
         refreshOfficeStatus();

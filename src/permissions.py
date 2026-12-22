@@ -82,6 +82,7 @@ _LABELS = {
     "word_captions": "加入圖表編號",
     "word_cross_reference": "加入交互參照",
     "word_numbering": "修改編號",
+    "word_update_fields": "更新編號與參照",
     "ppt_edit_slide_text": "修改投影片文字",
     "ppt_add_element": "加入物件",
     "ppt_delete_shape": "刪除物件",

@@ -687,6 +687,8 @@ def _word_write_table_sync(
                 rng.Collapse(WD_COLLAPSE_END)
 
             tbl = doc.Tables.Add(rng, nrows, ncols)
+            if int(tbl.Range.Paragraphs(1).OutlineLevel) != 10:  # next to a heading: the cells took its style
+                tbl.Range.Style = -1  # Normal
             if borders:
                 for bid in WD_BORDER_IDS:
                     try:
@@ -698,7 +700,7 @@ def _word_write_table_sync(
                 tbl.AutoFitBehavior(WD_AUTO_FIT_WINDOW)
             except Exception:
                 pass
-            idx_out = int(doc.Tables.Count) - 1
+            idx_out = int(doc.Range(0, tbl.Range.End).Tables.Count) - 1
         elif act == "update_cells":
             if table_index is None:
                 raise ValueError("table_index is required for update_cells")

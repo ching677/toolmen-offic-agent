@@ -152,7 +152,7 @@ def _get_sheet(wb: Any, sheet: str | int | None) -> Any:
     if isinstance(sheet, int):
         return wb.Worksheets(sheet + 1)
     s = str(sheet).strip()
-    if s.isdigit():
+    if s.isdigit() and s not in [str(ws.Name) for ws in wb.Worksheets]:  # a sheet may be named "2024"
         return wb.Worksheets(int(s) + 1)
     return wb.Worksheets(s)
 

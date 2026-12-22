@@ -75,6 +75,9 @@ class AppConfig:
     thinking_effort: str = "none"
     allow_raw_com_exec: bool = False
     permission_mode: str = "auto"
+    instructions_word: str = ""
+    instructions_powerpoint: str = ""
+    instructions_excel: str = ""
     driver_mode: str = "auto"
     use_https: str = "auto"
     ssl_certfile: str = ""

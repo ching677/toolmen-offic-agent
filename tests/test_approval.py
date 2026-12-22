@@ -127,3 +127,9 @@ def test_place_and_revision_endpoints_use_the_sidebars_file(monkeypatch):
         (3, url), ("表", "A1", None), {"action": "list", "doc_name": url},
         {"action": "accept", "doc_name": url, "indices": [2]}, {"action": "reject", "doc_name": url, "all": True},
     ]
+
+
+def test_standing_instructions_reach_only_their_own_app(run):  # noqa: F811
+    cfg = AppConfig(chat_model="m", instructions_word="內文用標楷體", instructions_excel="金額加千分位")
+    run(chat(), "hi", text("ok"), cfg=cfg)
+    assert "內文用標楷體" in sent(run.requests[0]) and "金額加千分位" not in sent(run.requests[0])

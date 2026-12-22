@@ -309,7 +309,7 @@ async def api_test_config() -> dict[str, Any]:
             timeout=15.0,
         )
         models = await client.models.list()
-        model_ids = [m.id for m in models.data[:50]]
+        model_ids = [m.id for m in models.data[:200]]
         return {"ok": True, "models": model_ids, "count": len(models.data)}
     except Exception as exc:
         return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
