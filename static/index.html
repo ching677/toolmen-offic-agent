@@ -182,6 +182,8 @@
   .composer-tools { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
   .composer-tools select { width: auto; max-width: 100%; padding: 3px 6px; font-size: 11px; }
   .composer { position: relative; }
+  .quick { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 11px; color: var(--text-muted); }
+  .quick button:disabled { opacity: .5; }
   .slash { position: absolute; left: 10px; right: 10px; bottom: 100%; max-height: 230px; overflow-y: auto; z-index: 30; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-2); box-shadow: 0 6px 20px rgba(0,0,0,.3); }
   .slash button { display: block; width: 100%; padding: 7px 10px; text-align: left; border-radius: 0; }
   .slash button.current { background: var(--accent); color: #fff; }
@@ -270,6 +272,13 @@
     </div>
     <div class="composer">
       <div class="slash hidden" id="slashMenu"></div>
+      <div class="quick hidden" id="quickBar">
+        <span>選取的文字</span>
+        <button class="pill" data-quick="polish" title="修正錯字，讓文句通順">潤稿</button>
+        <button class="pill" data-quick="translate" title="中文翻成英文，其他語言翻成繁體中文">翻譯</button>
+        <button class="pill" data-quick="shorten" title="大約縮短一半">縮短</button>
+        <button class="pill" data-quick="formal" title="改成正式的書面語氣">改正式</button>
+      </div>
       <div class="composer-row">
         <input type="file" id="chatFileInput" class="hidden" multiple />
         <button class="icon-btn btn-outline" id="btnAttach" title="Upload file">📎</button>
@@ -306,6 +315,15 @@
         </div>
         <div class="hint">可上傳 PDF、DOCX、PPTX、XLSX、CSV、圖片等。點檔名旁的「引用」可直接把路徑插入對話框。</div>
         <div id="filesList" style="margin-top:8px;"></div>
+      </div>
+      <div class="section hidden" id="templateSection">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+          <h3 style="margin:0;">範本</h3>
+          <input type="file" id="templateInput" class="hidden" multiple />
+          <button class="btn-primary" id="btnAddTemplate" style="padding:5px 10px;">＋ 加入範本</button>
+        </div>
+        <div class="hint" id="templateHint"></div>
+        <div id="templateList" style="margin-top:8px;"></div>
       </div>
     </div>
   </div>
@@ -615,7 +633,10 @@
     $("tabFiles").classList.toggle("active", tab === "files");
     $("tabSettings").classList.toggle("active", tab === "settings");
     $("sessionDropdown").classList.add("hidden");
-    if (tab === "files") loadFiles();
+    if (tab === "files") {
+      loadFiles();
+      loadTemplates().catch((e) => toast(e.message, true));
+    }
     if (tab === "settings") {
       loadConfig();
       loadSkills();
@@ -665,6 +686,9 @@
     }
     $("btnRevisions").classList.toggle("hidden", tcBtn.classList.contains("hidden"));
 
+    state.selected = drv === "com" && !!{ word: w, powerpoint: p }[state.host]?.selection;
+    renderQuick();
+
     const sels = [];
     if (shows("word") && w.selection) sels.push(`Word選取: ${w.selection}`);
     if (shows("excel") && x.active_sheet) sels.push(`Excel: ${x.active_sheet}${x.selection ? "!" + x.selection : ""}`);
@@ -685,6 +709,33 @@
     } catch {
       $("officeBadges").innerHTML = `<span class="badge"><span class="dot"></span>Status unavailable</span>`;
     }
+  }
+
+  // --- Buttons for the selected text ---
+  function renderQuick() {
+    $("quickBar").classList.toggle("hidden", !state.selected || state.isStreaming);
+  }
+
+  async function quickAction(btn) {
+    btn.disabled = true;
+    try {
+      state.documentUrl = window.OfficeJsDriver ? await window.OfficeJsDriver.documentUrl() : "";
+      const { message } = await postJson("/api/office/selection", {
+        host: state.host, document_url: state.documentUrl, action: btn.dataset.quick,
+      });
+      await sendMessage(message);
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  // Office tells us when the selection changes; without this the buttons would wait for the next poll.
+  function watchSelection() {
+    let timer = null;
+    window.Office?.context?.document?.addHandlerAsync?.("documentSelectionChanged", () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => { if (state.followMode && !state.isStreaming) refreshOfficeStatus(); }, 500);
+    });
   }
 
   function renderSessionDropdown() {
@@ -1097,6 +1148,7 @@
     $("btnSend").classList.toggle("hidden", flag);
     $("btnStop").classList.toggle("hidden", !flag);
     $("chatInput").disabled = flag;
+    renderQuick();
   }
 
   async function sendMessage(preset = "") {
@@ -1301,6 +1353,57 @@
     }
   }
 
+  // --- Templates (Word and PowerPoint) ---
+  const TEMPLATE_TYPES = { word: ".dotx,.docx", powerpoint: ".potx,.pptx" };
+
+  async function loadTemplates() {
+    const types = TEMPLATE_TYPES[state.host];
+    $("templateSection").classList.toggle("hidden", !types || state.officeStatus?.active_driver === "officejs");
+    if (!types) return;
+    $("templateInput").accept = types;
+    $("templateHint").textContent = `加入學校或公司的 ${HOST_LABELS[state.host]} 範本（${types.replace(",", "、")}），AI 就能照著格式做。`;
+    const list = await api(`/api/templates?host=${state.host}`);
+    $("templateList").innerHTML = list.map((t) => `
+      <div class="file-row" data-template="${escHtml(t.name)}">
+        <div class="file-meta"><div class="file-name" title="${escHtml(t.name)}">${escHtml(t.name)}</div><div class="file-sub">${fmtBytes(t.size)}</div></div>
+        <div class="file-actions">
+          <button class="btn-outline" data-tpl="apply" title="把這個檔案改成範本的格式">套用</button>
+          <button class="btn-outline" data-tpl="open" title="用這個範本開一個新檔案">開新檔</button>
+          <button class="btn-outline" style="color:var(--err);" data-tpl="delete">刪</button>
+        </div>
+      </div>`).join("") || `<div class="hint" style="padding:12px 0;">尚無範本。</div>`;
+  }
+
+  async function templateAction(btn) {
+    const name = btn.closest("[data-template]").dataset.template;
+    if (btn.dataset.tpl === "apply") {
+      if (state.isStreaming) return toast("請等目前的回覆完成", true);
+      setTab("chat");
+      return sendMessage(`把範本「${name}」的格式套用到這個檔案，文字內容不要改。完成後檢查排版。`);
+    }
+    btn.disabled = true;
+    try {
+      if (btn.dataset.tpl === "delete") await api(`/api/templates?name=${encodeURIComponent(name)}`, { method: "DELETE" });
+      else toast(`已開啟：${(await postJson("/api/templates/open", { host: state.host, name })).name}`);
+    } finally {
+      btn.disabled = false;
+    }
+    await loadTemplates();
+  }
+
+  async function addTemplates(fileList) {
+    for (const f of Array.from(fileList)) {
+      const form = new FormData();
+      form.append("file", f);
+      try {
+        toast(`已加入範本：${(await api("/api/templates", { method: "POST", body: form })).name}`);
+      } catch (e) {
+        toast(e.message, true);
+      }
+    }
+    await loadTemplates();
+  }
+
   async function loadConfig() {
     const cfg = await api("/api/config");
     state.config = cfg;
@@ -1463,8 +1566,9 @@
     const all = typedNow() ? await api("/api/skills").catch(() => []) : [];
     const typed = typedNow(); // it may have changed while loading
     if (!typed) return closeSlash();
+    const chosen = slash.items[slash.at]?.name; // a slow answer must not move the highlight back
     slash.items = all.filter((s) => s.name.toLowerCase().includes(typed[1].toLowerCase()));
-    slash.at = 0;
+    slash.at = Math.max(0, slash.items.findIndex((s) => s.name === chosen));
     if (!all.length) $("slashMenu").innerHTML = `<div class="hint" style="padding:8px 10px;">還沒有技能，可以在 ⚙ 設定裡新增。</div>`;
     else if (!slash.items.length) return closeSlash();
     else renderSlash();
@@ -1620,6 +1724,22 @@
     applyTheme(cur === "dark" ? "light" : "dark");
   };
   $("btnSend").onclick = () => sendMessage();
+  $("quickBar").onclick = (e) => {
+    const btn = e.target.closest("[data-quick]");
+    if (btn) quickAction(btn).catch((err) => toast(err.message, true));
+  };
+  // Keep the focus where it is, so the click does not disturb the selection in the file.
+  $("quickBar").onmousedown = (e) => e.preventDefault();
+  $("btnAddTemplate").onclick = () => $("templateInput").click();
+  $("templateInput").onchange = (e) => {
+    const files = [...e.target.files];
+    e.target.value = "";
+    addTemplates(files).catch((err) => toast(err.message, true));
+  };
+  $("templateList").onclick = (e) => {
+    const btn = e.target.closest("[data-tpl]");
+    if (btn) templateAction(btn).catch((err) => toast(err.message, true));
+  };
   $("btnStop").onclick = stopGeneration;
   $("connectorList").onclick = connectorAction;
   $("btnAddConnector").onclick = addConnector;
@@ -1777,6 +1897,7 @@
     await loadSessions();
     await refreshOfficeStatus();
     loadModels();
+    watchSelection();
     state.pollTimer = setInterval(() => {
       if (state.followMode && !document.hidden && !state.isStreaming) {
         refreshOfficeStatus();

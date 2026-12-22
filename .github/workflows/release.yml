@@ -13,6 +13,8 @@ jobs:
       - uses: actions/checkout@v4
       - run: pip install uv
       - run: uv sync --locked --extra dev
+      # The app compares this number with the latest release, so a wrong one would announce itself as new forever.
+      - run: uv run python -c "import os, src; assert os.environ['GITHUB_REF_NAME'] == 'v' + src.__version__, src.__version__"
       - run: uv run pytest --ignore-glob "tests/test_office_com_*" -q
       - run: uv run pyinstaller --noconfirm ToolmenOfficeAgent.spec
       - run: gh release create ${{ github.ref_name }} dist/ToolmenOfficeAgent-win.exe --title ${{ github.ref_name }} --generate-notes

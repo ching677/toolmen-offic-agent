@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import gc
+import json
 from pathlib import Path
 
 import pytest
 from PIL import Image
 
+from src import config, tool_registry
 from src.com_worker import run_com
-from src.office import word, word_refs, word_review
+from src.office import selection, templates, word, word_refs, word_review
 from src.office.common import get_or_launch_app
 
 pytest.importorskip("win32com.client")
@@ -711,3 +713,129 @@ def test_table_before_a_heading_is_plain_text(new_doc):
     assert made["table_index"] == 0  # it is the first of the two
     levels = on(name, lambda d: [int(p.OutlineLevel) for p in d.Tables(1).Range.Paragraphs])
     assert set(levels) == {10} and on(name, lambda d: int(d.Tables(1).Range.Next(4, 1).Paragraphs(1).OutlineLevel)) == 1
+
+
+# --- Selected text and templates ---
+
+
+def select(name: str, start: int, end: int) -> None:
+    on(name, lambda d: d.ActiveWindow.Selection.SetRange(start, end))
+
+
+def test_selection_is_read_per_paragraph(new_doc):
+    name = new_doc("第一段文字", "第二段文字", "第三段")
+    select(name, 3, 3)
+    assert selection.read("word", name) == []  # a cursor is not a selection
+    assert word.word_get_info(name)["selection"]["has_selection"] is False
+    select(name, 2, 9)
+    assert selection.read("word", name) == [
+        {"place": "第 1 段（p0）", "text": "段文字"}, {"place": "第 2 段（p1）", "text": "第二段"},
+    ]
+    many = new_doc(*["很長的段落"] * 30)
+    on(many, lambda d: d.Content.Select())
+    assert selection.read("word", many) == [{"first": 0, "last": 29}]
+
+
+def test_replacing_keeps_formatting_and_the_rest(new_doc):
+    long = "這是一段超過二百五十五個字的文字，" * 20
+    name = new_doc("開頭粗體，中間要改的字，結尾斜體", long + "結束")
+    on(name, lambda d: setattr(d.Range(2, 4).Font, "Bold", True))
+    on(name, lambda d: setattr(d.Range(14, 16).Font, "Italic", True))
+    out = selection.word_replace_text(0, "粗體，中間要改的字，結尾", "粗體，中間已經改好的內容，結尾", doc_name=name)
+    assert out["text"] == "開頭粗體，中間已經改好的內容，結尾斜體"
+    assert on(name, lambda d: (d.Range(2, 4).Font.Bold, d.Range(17, 19).Font.Italic, d.Range(8, 12).Font.Bold)) == (-1, -1, 0)
+    assert selection.word_replace_text(1, long, "短", doc_name=name)["text"] == "短結束"
+    on(name, lambda d: d.Undo(1))
+    assert on(name, lambda d: len(d.Paragraphs(2).Range.Text)) == len(long) + 3
+
+
+def test_replacing_never_drops_a_footnote_or_breaks_a_field(new_doc):
+    name = new_doc("有註腳的句子在這裡", "見第頁的說明")
+    on(name, lambda d: d.Footnotes.Add(d.Range(3, 3), Text="註") and None)
+    with pytest.raises(ValueError, match="footnote"):
+        selection.word_replace_text(0, "有註腳的句子", "完全改寫", doc_name=name)
+    assert selection.word_replace_text(0, "句子在這裡", "句子在此", doc_name=name)["text"] == "有註腳的句子在此"
+    on(name, lambda d: d.Fields.Add(d.Range(d.Paragraphs(2).Range.Start + 2, d.Paragraphs(2).Range.Start + 2), -1, "PAGE") and None)
+    with pytest.raises(ValueError, match="fields"):
+        selection.word_replace_text(1, "的說明", "的解釋", doc_name=name)
+    assert on(name, lambda d: (d.Footnotes.Count, d.Fields.Count)) == (1, 1)
+
+
+@pytest.fixture
+def school(tmp_path, monkeypatch):
+    """A template with its own fonts, margins, theme, logo and footer, as .dotx and .docx."""
+    monkeypatch.setattr(config, "TEMPLATES_DIR", tmp_path)
+    logo = tmp_path / "logo.png"
+    Image.new("RGB", (30, 30), (200, 0, 0)).save(logo)
+
+    def make():
+        app, _ = get_or_launch_app("Word.Application")
+        d = app.Documents.Add()
+        for style, size in ((-1, 13), (-2, 20)):
+            d.Styles(style).Font.NameFarEast = "標楷體"
+            d.Styles(style).Font.Size = size
+        d.Styles(-1).ParagraphFormat.FirstLineIndent = 26
+        d.PageSetup.LeftMargin = 100
+        d.DocumentTheme.ThemeFontScheme.MajorFont(1).Name = "Georgia"
+        header = d.Sections(1).Headers(1)
+        header.Range.Text = "學校頁首"
+        header.Shapes.AddPicture(str(logo), False, True, 10, 10, 30, 30)
+        d.Sections(1).Footers(1).Range.Text = "學校頁尾"
+        d.Content.Text = "範本說明"
+        d.SaveAs2(str(tmp_path / "學校.dotx"), 14)
+        d.SaveAs2(str(tmp_path / "學校.docx"), 12)
+        d.Close(False)
+
+    run_com(make)
+    return tmp_path
+
+
+@pytest.mark.parametrize("file", ["學校.dotx", "學校.docx"])
+def test_apply_template(new_doc, school, file):
+    name = new_doc("標題", "內文一", "內文二")
+
+    def prepare(d):
+        d.Paragraphs(1).Style = d.Styles(-2)
+        r = d.Paragraphs(3).Range
+        r.Font.NameFarEast, r.Font.Size = "微軟正黑體", 9
+        r.Words(1).Font.Bold = True
+        d.Paragraphs(3).Alignment = 1
+        d.Sections(1).Headers(1).Range.Text = "舊頁首"
+
+    on(name, prepare)
+    look = lambda: on(name, lambda d: [(p.Range.Font.NameFarEast, p.Range.Font.Size) for p in d.Paragraphs])  # noqa: E731
+    out = templates.word_apply_template(file, doc_name=name)
+    assert look() == [("標楷體", 20), ("標楷體", 13), ("微軟正黑體", 9)] and "1 paragraphs" in out["note"]
+    assert on(name, lambda d: (round(d.PageSetup.LeftMargin), d.DocumentTheme.ThemeFontScheme.MajorFont(1).Name)) == (100, "Georgia")
+    assert on(name, lambda d: d.Sections(1).Headers(1).Range.Text) == "舊頁首\r"
+
+    out = templates.word_apply_template(file, header_footer=True, clear_manual_format=True, doc_name=name)
+    assert look() == [("標楷體", 20), ("標楷體", 13), ("標楷體", 13)] and "note" not in out
+    assert on(name, lambda d: (d.Paragraphs(3).Range.Words(1).Font.Bold, d.Paragraphs(3).Alignment)) == (-1, 1)
+    assert on(name, lambda d: d.Content.Text) == "標題\r內文一\r內文二\r"
+    parts = on(name, lambda d: (d.Sections(1).Headers(1).Range.Text, d.Sections(1).Footers(1).Range.Text, d.Sections(1).Headers(1).Shapes.Count))
+    assert parts == ("學校頁首\r", "學校頁尾\r", 1)
+    templates.word_apply_template(file, header_footer=True, doc_name=name)  # twice must not double the logo
+    assert on(name, lambda d: d.Sections(1).Headers(1).Shapes.Count) == 1
+
+
+def test_landscape_pages_stay_landscape(new_doc, school):
+    name = new_doc("直向", "橫向")
+
+    def split(d):
+        d.Range(3, 3).InsertBreak(2)
+        d.Sections(2).PageSetup.Orientation = 1
+
+    on(name, split)
+    assert templates.word_apply_template("學校", doc_name=name)["page_setup"] == {"sections_changed": 1, "kept_other_orientation": [1]}
+    assert on(name, lambda d: d.Sections(2).PageSetup.PageWidth > d.Sections(2).PageSetup.PageHeight)
+
+
+def test_new_document_from_template(new_doc, school):
+    before = (school / "學校.dotx").read_bytes()
+    out = tool_registry.execute_tool("word_open_or_new", {"template": "學校"})
+    assert not out["is_error"], out["text"]
+    name = json.loads(out["text"])["name"]
+    new_doc.names.append(name)
+    assert on(name, lambda d: (d.Path, d.Content.Text)) == ("", "範本說明\r")
+    assert (school / "學校.dotx").read_bytes() == before

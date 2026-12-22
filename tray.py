@@ -13,6 +13,7 @@ import subprocess
 import sys
 import threading
 import time
+import webbrowser
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
@@ -20,6 +21,7 @@ from typing import Any
 import uvicorn
 from PIL import Image
 
+from src import __version__, updates
 from src.config import (
     BUNDLE_DIR,
     DATA_DIR,
@@ -39,6 +41,7 @@ AUTOSTART_NAME = "ToolmenOfficeAgent"
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 SIDEBAR_KEY = r"Software\Microsoft\Office\16.0\WEF\Developer"
 LOG_FILE = DATA_DIR / "app.log"
+UPDATE_CHECK_SECONDS = 24 * 60 * 60
 
 log = logging.getLogger("tray")
 _mutex_handle: Any = None
@@ -226,7 +229,46 @@ class ServerRunner:
         save_config({"use_https": mode})
 
 
-def build_menu(runner: ServerRunner) -> Any:
+class UpdateWatcher:
+    """Looks for a new version once a day and tells the user once per version."""
+
+    def __init__(self) -> None:
+        self.found: str | None = None  # newer version, for the menu
+        self._told: str | None = None
+        self._stop = threading.Event()
+
+    def check(self) -> str:
+        """For the menu item: always answers."""
+        self.found = self._told = updates.newer_version()
+        if self.found:
+            return f"有新版 v{self.found}（目前 v{__version__}）。請從選單按「下載新版」"
+        return f"已經是最新版（v{__version__}）"
+
+    def start(self, icon: Any) -> None:
+        threading.Thread(target=self._run, args=(icon,), name="updates", daemon=True).start()
+
+    def _run(self, icon: Any) -> None:
+        wait = 30.0  # let the start-up finish first
+        while not self._stop.wait(wait):
+            wait = UPDATE_CHECK_SECONDS
+            if not load_config().check_updates:
+                continue
+            try:
+                found = updates.newer_version()
+            except Exception as exc:  # offline, private repository, GitHub busy: try again tomorrow
+                log.info("Update check: %s", exc)
+                continue
+            self.found = found
+            icon.update_menu()
+            if found and found != self._told:
+                self._told = found
+                icon.notify(f"有新版 v{found}（目前 v{__version__}）。右鍵點這個圖示，選「下載新版」。", APP_NAME)
+
+    def stop(self) -> None:
+        self._stop.set()
+
+
+def build_menu(runner: ServerRunner, watcher: UpdateWatcher) -> Any:
     from pystray import Menu, MenuItem
 
     def action(func: Any) -> Any:
@@ -267,7 +309,17 @@ def build_menu(runner: ServerRunner) -> Any:
         set_autostart(enable)
         return "已開啟開機自動啟動" if enable else "已關閉開機自動啟動"
 
+    def toggle_update_check() -> str:
+        enable = not load_config().check_updates
+        save_config({"check_updates": enable})
+        return "有新版時會通知你" if enable else "已關閉新版提醒"
+
     return Menu(
+        MenuItem(
+            lambda _: f"★ 下載新版 v{watcher.found}",
+            action(lambda: webbrowser.open(updates.DOWNLOAD_PAGE) and None),
+            visible=lambda _: bool(watcher.found),
+        ),
         MenuItem("複製 MCP 網址", action(lambda: copy(f"{runner.base_url}/mcp"))),
         MenuItem("複製 MCP JSON 設定", action(lambda: copy(build_mcp_json(runner.base_url)))),
         Menu.SEPARATOR,
@@ -295,6 +347,8 @@ def build_menu(runner: ServerRunner) -> Any:
             checked=lambda _: is_autostart_enabled(),
             visible=sys.platform == "win32",
         ),
+        MenuItem("有新版時通知我", action(toggle_update_check), checked=lambda _: load_config().check_updates),
+        MenuItem(f"檢查新版（目前 v{__version__}）", action(watcher.check)),
         Menu.SEPARATOR,
         MenuItem("結束", lambda icon, _item: icon.stop()),
     )
@@ -318,6 +372,7 @@ def main() -> None:
         return
 
     runner = ServerRunner(args.host, args.port)
+    watcher = UpdateWatcher()
     try:
         setup_logging()
         runner.start(args.use_https)
@@ -326,11 +381,12 @@ def main() -> None:
 
         image = Image.open(STATIC_DIR / "assets" / "app.png")
         icon = pystray.Icon(
-            AUTOSTART_NAME, image, f"{APP_NAME}\n{runner.base_url}", menu=build_menu(runner)
+            AUTOSTART_NAME, image, f"{APP_NAME}\n{runner.base_url}", menu=build_menu(runner, watcher)
         )
 
         def on_ready(icon: Any) -> None:
             icon.visible = True
+            watcher.start(icon)
             if not args.quiet:
                 icon.notify(
                     "已在背景執行，請在 Word、PowerPoint 或 Excel 開啟側邊欄。\n"
@@ -344,6 +400,7 @@ def main() -> None:
         show_message(str(exc), error=True)
         sys.exit(1)
     finally:
+        watcher.stop()
         runner.stop()
 
 

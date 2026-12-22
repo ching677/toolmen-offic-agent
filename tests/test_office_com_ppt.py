@@ -9,9 +9,11 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
+from src import config
 from src.com_worker import run_com
 from src.config import UPLOADS_DIR
 from src.office import ppt_design as ppt
+from src.office import selection, templates
 from src.office.common import get_active_app, get_or_launch_app
 
 TITLE_SLIDE, TITLE_AND_CONTENT, TWO_CONTENT, TITLE_ONLY, PICTURE = 0, 1, 3, 5, 8  # PowerPoint's built-in template
@@ -479,3 +481,66 @@ def test_unsaved_deck_is_still_found_after_powerpoint_renames_it(deck):
     finally:
         run_com(lambda: (setattr(pres, "Saved", -1), pres.Close()))
         powerpoint._unsaved.pop(name.lower(), None)
+
+
+# --- Selected text and templates ---
+
+
+def test_replace_text_keeps_formatting(deck, slide):
+    def prepare(s):
+        box = s.Shapes.AddTextbox(1, 50, 200, 500, 100)
+        box.TextFrame.TextRange.Text = "第一點保留\r第二點要改的字😀結尾"
+        box.TextFrame.TextRange.Paragraphs(2).Characters(1, 3).Font.Bold = -1
+        table = s.Shapes.AddTable(2, 2, 50, 320, 300, 80)
+        table.Table.Cell(2, 1).Shape.TextFrame.TextRange.Text = "舊內容"
+        return s.Shapes.Count
+
+    n = _on(deck, slide, prepare)
+    box = {"slide_index": slide, "shape_path": str(n - 2), "pres_name": deck[1]}
+    out = selection.ppt_replace_text(old_text="第二點要改的字😀結尾", new_text="第二點已改好😀結尾", **box)
+    assert out["text"] == "第一點保留\n第二點已改好😀結尾"
+    bold = _on(deck, slide, lambda s: [r.Text for r in s.Shapes(n - 1).TextFrame.TextRange.Runs() if r.Font.Bold])
+    assert bold == ["第二點"]
+    with pytest.raises(ValueError, match="one paragraph"):
+        selection.ppt_replace_text(old_text="第一點保留\n第二點", new_text="x", **box)
+    cell = {**box, "shape_path": str(n - 1)}
+    assert selection.ppt_replace_text(old_text="舊", new_text="新", row=1, col=0, **cell)["text"] == "新內容"
+    with pytest.raises(ValueError, match="row and col"):
+        selection.ppt_replace_text(old_text="新", new_text="舊", **cell)
+
+
+def test_apply_template_and_new_file(deck, slide, tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "TEMPLATES_DIR", tmp_path)
+
+    def make():
+        app = get_active_app("PowerPoint.Application")
+        p = app.Presentations.Add(0)
+        p.SlideMaster.Name = "公司"
+        p.SlideMaster.Theme.ThemeColorScheme.Colors(5).RGB = 0x0000C8
+        p.SlideMaster.Theme.ThemeFontScheme.MajorFont(1).Name = "Georgia"
+        p.PageSetup.SlideWidth = 720
+        for ext, kind in (("pptx", 24), ("potx", 26)):
+            p.SaveCopyAs(str(tmp_path / f"公司.{ext}"), kind)
+        p.Saved = -1
+        p.Close()
+
+    run_com(make)
+    title = lambda: _on(deck, slide, lambda s: s.Shapes(1).TextFrame.TextRange.Text)  # noqa: E731
+    before, count = title(), _count(deck)
+    for file in ("公司.potx", "公司.pptx"):
+        out = templates.ppt_apply_template(file, pres_name=deck[1])
+        accent, font = run_com(lambda: (deck[0].SlideMaster.Theme.ThemeColorScheme.Colors(5).RGB, deck[0].SlideMaster.Theme.ThemeFontScheme.MajorFont(1).Name))
+        assert (accent, font) == (0x0000C8, "Georgia") and title() == before and _count(deck) == count
+        assert "720x540" in out["note"] and len(out["slide_layouts"]) == min(count, 60)
+
+    made = templates.new_file("powerpoint", "公司", with_window=False)
+
+    def close():
+        app = get_active_app("PowerPoint.Application")
+        p = next(p for p in app.Presentations if p.Name == made["name"])
+        path, accent = p.Path, p.SlideMaster.Theme.ThemeColorScheme.Colors(5).RGB
+        p.Saved = -1
+        p.Close()
+        return path, accent
+
+    assert run_com(close) == ("", 0x0000C8)

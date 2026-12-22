@@ -3,6 +3,7 @@
 data/
 uploads/
 workspace/
+/templates/
 __pycache__/
 *.pyc
 .pytest_cache/

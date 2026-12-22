@@ -7,7 +7,7 @@ from typing import Any, Callable
 from .config import AppConfig, load_config
 from .driver import effective_driver
 from .ocr import pdf_to_images, read_pdf
-from .office import excel, excel_analysis, excel_data, powerpoint, ppt_design, word, word_refs, word_review
+from .office import excel, excel_analysis, excel_data, powerpoint, ppt_design, selection, templates, word, word_refs, word_review
 from .office.schema import tool as _fn
 from .office_js_bridge import host_for_tool, office_js_bridge
 from . import tools_common
@@ -99,8 +99,8 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     # --- Word COM ---
     _fn(
         "word_open_or_new",
-        "Open a .docx file from uploads/ or workspace/ or create a new blank document in visible Word.",
-        {"path": {"type": "string"}},
+        "Open a .docx file from uploads/ or workspace/, or create a new document, blank or from a saved template, in visible Word.",
+        {"path": {"type": "string"}, "template": {"type": "string", "description": "Template file name, for a new document"}},
     ),
     _fn(
         "word_get_info",
@@ -380,8 +380,8 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     # --- PowerPoint COM ---
     _fn(
         "ppt_open_or_new",
-        "Open a .pptx file from uploads/ or workspace/ or create a new blank presentation in visible PowerPoint.",
-        {"path": {"type": "string"}},
+        "Open a .pptx file from uploads/ or workspace/, or create a new presentation, blank or from a saved template, in visible PowerPoint.",
+        {"path": {"type": "string"}, "template": {"type": "string", "description": "Template file name, for a new presentation"}},
     ),
     _fn(
         "ppt_get_info",
@@ -772,9 +772,15 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
 ]
 
 # Newer features live in their own modules: SCHEMAS, HANDLERS, and READ_ONLY calls that change nothing.
-FEATURES = (word_review, word_refs, excel_data, excel_analysis, ppt_design)
+FEATURES = (word_review, word_refs, excel_data, excel_analysis, ppt_design, selection, templates)
 for _module in FEATURES:
     TOOL_SCHEMAS += _module.SCHEMAS
+
+
+def _open_or_new(host: str, plain: Callable[..., dict[str, Any]], path: str | None, template: str | None) -> dict[str, Any]:
+    if path and template:
+        raise ValueError("Pass path to open a file, or template to start a new one, not both")
+    return templates.new_file(host, template) if template else plain(path)
 
 
 def _build_handlers(cfg: AppConfig) -> dict[str, Callable[..., dict[str, Any]]]:
@@ -791,7 +797,7 @@ def _build_handlers(cfg: AppConfig) -> dict[str, Callable[..., dict[str, Any]]]:
         "web_fetch": tools_common.web_fetch,
         "office_exec_com": lambda **kw: tools_common.office_exec_com(config=cfg, **kw),
         # Word
-        "word_open_or_new": word.word_open_or_new,
+        "word_open_or_new": lambda path=None, template=None: _open_or_new("word", word.word_open_or_new, path, template),
         "word_get_info": word.word_get_info,
         "word_get_document_text": word.word_get_document_text,
         "word_get_document_structure": word.word_get_document_structure,
@@ -812,7 +818,7 @@ def _build_handlers(cfg: AppConfig) -> dict[str, Callable[..., dict[str, Any]]]:
         "word_update_toc": word.word_update_toc,
         "word_screenshot": word.word_screenshot,
         # PowerPoint
-        "ppt_open_or_new": powerpoint.ppt_open_or_new,
+        "ppt_open_or_new": lambda path=None, template=None: _open_or_new("powerpoint", powerpoint.ppt_open_or_new, path, template),
         "ppt_get_info": powerpoint.ppt_get_info,
         "ppt_list_slide_shapes": powerpoint.ppt_list_slide_shapes,
         "ppt_read_slide": powerpoint.ppt_read_slide,

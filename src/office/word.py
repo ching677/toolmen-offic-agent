@@ -286,7 +286,7 @@ def _word_get_info_sync(doc_name: str | None = None) -> dict[str, Any]:
     try:
         sel = doc.ActiveWindow.Selection
         txt = _clean_word_text(str(sel.Text or ""))
-        if txt:
+        if txt and sel.End > sel.Start:  # a cursor also has Text: the character after it
             selection_info = {
                 "has_selection": True,
                 "text": txt[:500],

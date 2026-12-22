@@ -20,6 +20,7 @@ from .context import (
     transcript_chunks,
 )
 from .driver import effective_driver, get_unified_office_status
+from .office import templates
 from .permissions import approval, changes_file
 from .prompts import build_system_prompt
 from .scope import bind_tool_call, describe_scope, other_file, scope_status, tools_for_host
@@ -165,6 +166,7 @@ async def run_agent_turn(
             office_status,
             list_files("all").get("files", []),
             getattr(cfg, f"instructions_{host}", "") if host else "",
+            templates.listing(None if cfg.cross_app_edit else host) if effective_driver(cfg) == "com" else [],
         )
         if host:
             system_prompt += "\n\n" + describe_scope(host, doc, cfg.cross_app_edit)

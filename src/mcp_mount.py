@@ -7,6 +7,7 @@ import mcp.types as types
 from mcp.server.lowlevel import Server
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 
+from . import __version__
 from .config import load_config
 from .office_js_bridge import host_for_tool
 from .permissions import READ_ONLY
@@ -56,7 +57,7 @@ async def _on_call_tool(
 
 mcp_server = Server(
     "toolmen-offic-agent",
-    version="0.2.0",
+    version=__version__,
     on_list_tools=_on_list_tools,
     on_call_tool=_on_call_tool,
 )

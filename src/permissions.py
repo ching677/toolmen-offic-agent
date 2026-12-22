@@ -95,6 +95,8 @@ _LABELS = {
     "word_write_paragraphs": "修改段落",
     "word_write_table": "修改表格",
     "word_search_replace": "尋找並取代",
+    "word_replace_text": "改寫文字",
+    "word_apply_template": "套用範本",
     "word_format_runs": "修改文字格式",
     "word_manage_styles": "修改樣式",
     "word_insert_ooxml": "插入內容",
@@ -115,6 +117,8 @@ _LABELS = {
     "word_numbering": "修改編號",
     "word_update_fields": "更新編號與參照",
     "ppt_edit_slide_text": "修改投影片文字",
+    "ppt_replace_text": "改寫文字",
+    "ppt_apply_template": "套用範本",
     "ppt_add_element": "加入物件",
     "ppt_delete_shape": "刪除物件",
     "ppt_manage_slides": "調整投影片",
@@ -186,6 +190,9 @@ def describe(name: str, args: dict[str, Any]) -> dict[str, Any]:
             lines.append(_short(f"{_ACTIONS.get(kind, kind)}{place}" + (f"：{op['text']}" if op.get("text") else "")))
     elif name == "word_search_replace":
         lines.append(_short(f"「{args.get('find_text', '')}」→「{args.get('replace_text', '')}」"))
+    elif name in ("word_replace_text", "ppt_replace_text"):
+        where = f"第 {args.get('paragraph_index', 0) + 1} 段" if "paragraph_index" in args else f"第 {args.get('slide_index', 0) + 1} 張"
+        lines += [_short(f"{where}原文：{args.get('old_text', '')}", 300), _short(f"改成：{args.get('new_text', '')}", 300)]
     elif name == "office_exec_com":
         return {"title": title, "lines": [], "code": str(args.get("code") or "")}
     else:

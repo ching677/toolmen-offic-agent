@@ -210,8 +210,9 @@ def _probe_office_status_sync() -> dict[str, Any]:
                 except Exception:
                     info["page_count"] = None
                 try:
-                    sel_text = str(word.Selection.Text or "").replace("\r", " ").strip()
-                    info["selection"] = sel_text[:200] if sel_text else ""
+                    sel = word.Selection  # a cursor also has Text: the character after it
+                    chosen = 2 <= int(sel.Type) <= 6 and sel.End > sel.Start
+                    info["selection"] = str(sel.Text or "").replace("\r", " ").strip()[:200] if chosen else ""
                 except Exception:
                     info["selection"] = ""
             else:
@@ -242,6 +243,15 @@ def _probe_office_status_sync() -> dict[str, Any]:
                         info["selected_slides"] = [int(win.View.Slide.SlideIndex) - 1]
                 except Exception:
                     info["selected_slides"] = []
+                try:
+                    sel = ppt.ActiveWindow.Selection
+                    if sel.Type == 3:  # ppSelectionText; a cursor has no text
+                        info["selection"] = str(sel.TextRange.Text or "").replace("\r", " ").strip()[:200]
+                    elif sel.Type == 2:  # ppSelectionShapes: whole text boxes
+                        texts = [str(s.TextFrame.TextRange.Text) for s in sel.ShapeRange if s.HasTextFrame]
+                        info["selection"] = " ".join(texts).replace("\r", " ").strip()[:200]
+                except Exception:
+                    info["selection"] = ""
             else:
                 info["open_count"] = 0
         except Exception as exc:

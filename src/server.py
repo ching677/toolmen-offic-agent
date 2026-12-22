@@ -15,11 +15,12 @@ from openai import AsyncOpenAI
 from pydantic import BaseModel
 from starlette.routing import Route
 
-from . import backup, connectors, goto
+from . import __version__, backup, connectors, goto
 from .agent import answer_approval, is_running, request_stop, run_agent_turn
 from .config import (
     SCREENSHOTS_DIR,
     STATIC_DIR,
+    TEMPLATES_DIR,
     UPLOADS_DIR,
     WORKSPACE_DIR,
     ensure_dirs,
@@ -29,7 +30,7 @@ from .config import (
 )
 from .driver import get_unified_office_status
 from .mcp_mount import mcp_asgi_app, mcp_lifespan
-from .office import word_review
+from .office import selection, templates, word_review
 from .office_js_bridge import office_js_bridge
 from .scope import HOST_LABELS, resolve_document, same_document
 from .storage import (
@@ -59,7 +60,7 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
             await connectors.close()
 
 
-app = FastAPI(title="toolmen-offic-agent", version="0.2.0", lifespan=_lifespan)
+app = FastAPI(title="toolmen-offic-agent", version=__version__, lifespan=_lifespan)
 
 
 def _is_local_host(hostname: str | None) -> bool:
@@ -166,6 +167,17 @@ class GotoRequest(BaseModel):
     target: str
 
 
+class SelectionRequest(BaseModel):
+    host: Literal["word", "powerpoint"]
+    document_url: str = ""
+    action: Literal["polish", "translate", "shorten", "formal"]
+
+
+class TemplateRequest(BaseModel):
+    host: Literal["word", "powerpoint"]
+    name: str
+
+
 class RevisionRequest(BaseModel):
     document_url: str = ""
     action: Literal["accept", "reject", "goto"]
@@ -260,6 +272,19 @@ async def api_office_goto(body: GotoRequest) -> dict[str, Any]:
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"無法跳到這個位置：{exc}") from exc
     return {"ok": True}
+
+
+@app.post("/api/office/selection")
+async def api_selection_message(body: SelectionRequest) -> dict[str, str]:
+    """The chat message for a quick button: what to do, and the text selected right now."""
+    doc = await _document(body.host, body.document_url)
+    try:
+        items = await asyncio.to_thread(selection.read, body.host, (doc["path"] or doc["name"]) if doc else None)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"讀不到選取的文字：{exc}") from exc
+    if not items:
+        raise HTTPException(status_code=409, detail="沒有選取文字，請先在檔案裡選一段文字")
+    return {"message": selection.message(body.action, items)}
 
 
 async def _word_revisions(document_url: str, **args: Any) -> dict[str, Any]:
@@ -558,6 +583,42 @@ async def api_delete_file(path: str = Query(...)) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     target.unlink()
     return {"deleted": True, "path": path}
+
+
+# --- Templates ---
+@app.get("/api/templates")
+async def api_list_templates(host: str = Query("")) -> list[dict[str, Any]]:
+    return templates.listing(host or None)
+
+
+@app.post("/api/templates")
+async def api_add_template(file: UploadFile = File(...)) -> dict[str, Any]:
+    ensure_dirs()
+    name = Path((file.filename or "").replace("\\", "/")).name
+    if Path(name).suffix.lower() not in {e for exts in templates.EXTENSIONS.values() for e in exts}:
+        raise HTTPException(status_code=400, detail="範本只支援 .dotx、.docx、.potx、.pptx")
+    data = await file.read()
+    if not data.startswith(b"PK"):  # also what a password-protected file fails
+        raise HTTPException(status_code=400, detail="這個檔案打不開，可能已損壞或有密碼保護")
+    (TEMPLATES_DIR / name).write_bytes(data)
+    return {"name": name, "size": len(data)}
+
+
+@app.post("/api/templates/open")
+async def api_new_from_template(body: TemplateRequest) -> dict[str, Any]:
+    try:
+        return await asyncio.to_thread(templates.new_file, body.host, body.name)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"無法用範本開新檔：{exc}") from exc
+
+
+@app.delete("/api/templates")
+async def api_delete_template(name: str = Query(...)) -> dict[str, bool]:
+    try:
+        templates.path_of(name).unlink()
+    except (ValueError, OSError) as exc:
+        raise HTTPException(status_code=404, detail="找不到這個範本，或它正在使用中") from exc
+    return {"deleted": True}
 
 
 # --- Skills ---

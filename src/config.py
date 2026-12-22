@@ -29,6 +29,7 @@ DATA_DIR = ROOT_DIR / "data"
 UPLOADS_DIR = ROOT_DIR / "uploads"
 WORKSPACE_DIR = ROOT_DIR / "workspace"
 SKILLS_DIR = ROOT_DIR / "skills"
+TEMPLATES_DIR = ROOT_DIR / "templates"
 SESSIONS_DIR = DATA_DIR / "sessions"
 SCREENSHOTS_DIR = DATA_DIR / "screenshots"
 OCR_CACHE_DIR = DATA_DIR / "ocr_cache"
@@ -43,6 +44,7 @@ def ensure_dirs() -> None:
         UPLOADS_DIR,
         WORKSPACE_DIR,
         SKILLS_DIR,
+        TEMPLATES_DIR,
         SESSIONS_DIR,
         SCREENSHOTS_DIR,
         OCR_CACHE_DIR,
@@ -91,6 +93,7 @@ class AppConfig:
     host: str = "127.0.0.1"
     port: int = 8765
     follow_mode: bool = True
+    check_updates: bool = True
     theme: str = "dark"
 
     def effective_ocr_base_url(self) -> str:
@@ -150,6 +153,7 @@ _ENV_MAP = {
     "web_search_api_key": "WEB_SEARCH_API_KEY",
     "host": "HOST",
     "port": "PORT",
+    "check_updates": "CHECK_UPDATES",
 }
 
 
@@ -194,7 +198,7 @@ def _set_typed(cfg: AppConfig, key: str, value: Any) -> None:
         u = str(value).strip().lower()
         if u in ("auto", "true", "false"):
             cfg.use_https = u
-    elif key in ("allow_raw_com_exec", "follow_mode", "cross_app_edit"):
+    elif key in ("allow_raw_com_exec", "follow_mode", "cross_app_edit", "check_updates"):
         setattr(cfg, key, _parse_bool(value, getattr(cfg, key)))
     elif key == "permission_mode":
         m = str(value).strip().lower()
