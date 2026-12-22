@@ -20,6 +20,10 @@ MAX_TOOL_TURNS = 25
 _ACTIVE_STOPS: dict[str, asyncio.Event] = {}
 
 
+def is_running(session_id: str) -> bool:
+    return session_id in _ACTIVE_STOPS
+
+
 def request_stop(session_id: str) -> bool:
     ev = _ACTIVE_STOPS.get(session_id)
     if ev is None:

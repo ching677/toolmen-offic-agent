@@ -65,6 +65,21 @@
   .tabs { display: flex; align-items: center; gap: 2px; min-width: 0; flex: 1; }
   .tab-btn { padding: 9px 10px; border-radius: 0; border-bottom: 2px solid transparent; color: var(--text-muted); font-weight: 600; font-size: 12px; display: flex; align-items: center; gap: 5px; white-space: nowrap; flex-shrink: 0; }
   .tab-btn.active { color: var(--text); border-bottom-color: var(--accent); }
+  .menu-caption { padding: 8px 11px 2px; font-size: 11px; color: var(--text-muted); }
+
+  /* Chats of other files, shown over the whole sidebar */
+  .other { position: absolute; inset: 0; z-index: 45; display: flex; flex-direction: column; background: var(--bg); }
+  .other-bar { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 8px; border-bottom: 1px solid var(--border); background: var(--bg-2); font-weight: 600; font-size: 12px; }
+  .other-bar span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .other-bar button { flex-shrink: 0; padding: 5px 7px; font-weight: 600; }
+  .other-note { padding: 8px 10px; border-bottom: 1px solid var(--border); color: var(--warn); background: rgba(251,191,36,.12); overflow-wrap: anywhere; }
+  .other-group { margin: 12px 0 5px; font-size: 11px; color: var(--text-muted); }
+  .other-item { display: block; width: 100%; text-align: left; padding: 8px 10px; margin-bottom: 6px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-2); }
+  .other-item b, .other-item small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .other-item small { margin-top: 2px; color: var(--text-muted); }
+  .other-foot { padding: 10px; border-top: 1px solid var(--border); background: var(--bg-2); }
+  .other-foot button { width: 100%; padding: 8px 10px; overflow-wrap: anywhere; }
+
   .session-wrap { position: relative; min-width: 0; }
   #tabChat { max-width: 100%; }
   #currentSessionLabel { max-width: 110px; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -166,6 +181,12 @@
 </head>
 <body>
 <div class="app" id="app">
+  <div class="other hidden" id="otherView">
+    <div class="other-bar"><button id="btnOtherBack">‹ 返回</button><span id="otherTitle"></span></div>
+    <div class="other-note hidden" id="otherNote"></div>
+    <div class="scroll" id="otherBody" style="flex:1;"></div>
+    <div class="other-foot hidden" id="otherFoot"><button class="btn-primary" id="btnMoveChat"></button></div>
+  </div>
   <!-- Top Bar -->
   <div class="topbar">
     <div class="tabs">
@@ -177,7 +198,9 @@
         </button>
         <div class="dropdown hidden" id="sessionDropdown">
           <button class="dropdown-item" id="btnNewSession" style="color:var(--accent);font-weight:600;">＋ New Chat</button>
-          <div class="dropdown-list dropdown-sep" id="sessionList"></div>
+          <div class="menu-caption dropdown-sep">這個檔案</div>
+          <div class="dropdown-list" id="sessionList"></div>
+          <button class="dropdown-item dropdown-sep" id="btnOtherChats"><span>🗂 其他檔案的對話</span><span>›</span></button>
           <button class="dropdown-item dropdown-sep" id="btnDeleteSession" style="color:var(--err);">🗑 Delete Current Session</button>
         </div>
       </div>
@@ -669,8 +692,64 @@
   // Chats of this sidebar's file only.
   async function fetchSessions() {
     const all = await api("/api/sessions");
+    return all.filter(isOwnChat);
+  }
+
+  function isOwnChat(s) {
     const key = (d) => (d ? d.path || d.name : "").toLowerCase();
-    return all.filter((s) => s.host === state.host && key(s.doc) === key(state.doc));
+    return s.host === state.host && key(s.doc) === key(state.doc);
+  }
+
+  const chatFile = (s) => (s.doc ? s.doc.name + (s.doc.path ? "" : "（未存檔）") : "未綁定檔案");
+
+  async function showOtherChats() {
+    const chats = (await api("/api/sessions")).filter((s) => s.message_count && !isOwnChat(s));
+    const groups = [...Object.entries(HOST_LABELS), [null, "其他"]];
+    state.otherChat = null;
+    $("otherTitle").textContent = "其他檔案的對話";
+    $("otherNote").classList.add("hidden");
+    $("otherFoot").classList.add("hidden");
+    $("otherBody").innerHTML = groups.map(([host, label]) => {
+      const items = chats.filter((s) => (s.host || null) === host);
+      return items.length ? `<div class="other-group">${label}</div>` + items.map((s) => `
+        <button class="other-item" data-other="${escHtml(s.id)}" title="${escHtml(s.doc?.path || "")}">
+          <b>${escHtml(chatFile(s))}</b>
+          <small>${escHtml(s.name)} · ${s.message_count} 則 · ${new Date(s.updated_at).toLocaleDateString("zh-TW")}</small>
+        </button>`).join("") : "";
+    }).join("") || `<div class="hint" style="padding:12px 0;">沒有其他檔案的對話。</div>`;
+    $("otherBody").querySelectorAll("[data-other]").forEach((btn) => {
+      btn.onclick = () => showOtherChat(btn.dataset.other).catch((e) => toast(e.message, true));
+    });
+    $("otherBody").scrollTop = 0;
+    $("sessionDropdown").classList.add("hidden");
+    $("otherView").classList.remove("hidden");
+  }
+
+  // Read-only: instructions typed here would go to the wrong file.
+  async function showOtherChat(id) {
+    const chat = await api(`/api/sessions/${id}`);
+    state.otherChat = chat;
+    $("otherTitle").textContent = chat.name;
+    $("otherNote").textContent = `正在查看「${chatFile(chat)}」的對話（唯讀）`;
+    $("otherNote").classList.remove("hidden");
+    $("otherBody").replaceChildren(...chat.messages.map(renderMessageNode));
+    $("otherBody").scrollTop = 0;
+    const movable = state.doc && (!chat.host || chat.host === state.host);
+    $("otherFoot").classList.toggle("hidden", !movable);
+    if (movable) $("btnMoveChat").textContent = `搬到 ${state.doc.name} 繼續聊`;
+  }
+
+  async function moveOtherChat() {
+    if (state.isStreaming) return toast("請等目前的回覆完成", true);
+    await refreshDocument();
+    const moved = await api(`/api/sessions/${state.otherChat.id}/move`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ host: state.host, document_url: state.documentUrl }),
+    });
+    await loadSessions(moved.id);
+    $("otherView").classList.add("hidden");
+    toast(`已搬到 ${moved.doc.name}`);
   }
 
   async function refreshDocument() {
@@ -1022,6 +1101,12 @@
   $("tabSettings").onclick = () => setTab("settings");
   $("btnNewSession").onclick = newSession;
   $("btnDeleteSession").onclick = deleteCurrentSession;
+  $("btnOtherChats").onclick = () => showOtherChats().catch((e) => toast(e.message, true));
+  $("btnMoveChat").onclick = () => moveOtherChat().catch((e) => toast(e.message, true));
+  $("btnOtherBack").onclick = () => {
+    if (state.otherChat) showOtherChats().catch((e) => toast(e.message, true));
+    else $("otherView").classList.add("hidden");
+  };
   $("btnClearChat").onclick = clearCurrentChat;
   $("btnRefreshOffice").onclick = refreshOfficeStatus;
   $("btnTrackChanges").onclick = async () => {

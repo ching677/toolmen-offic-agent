@@ -2,7 +2,19 @@
 
 用聊天的方式，讓 AI 直接編輯你電腦上開著的 **Word、PowerPoint、Excel**，也能讀取 PDF（含掃描檔 OCR）。
 
-程式在自己的電腦上執行，AI 模型透過 LiteLLM（或任何相容 OpenAI API 的服務）連線。
+程式在自己的電腦上執行，可以搭配**自己架設的開源模型**，不需要 Claude 或 ChatGPT 帳號。
+
+## 適合誰用
+
+Claude 和 ChatGPT 已經有官方的 Office 增益集，有帳號和額度時，直接用官方的就好。這個專案是給以下情況使用：
+
+| 你的情況 | 建議用法 |
+| --- | --- |
+| Claude、ChatGPT 的額度用完了，或沒有訂閱 | **側邊欄**：接上自己伺服器的開源模型，繼續在 Office 裡聊天編輯 |
+| 實驗室或公司已經用 LiteLLM、vLLM、Ollama 等架設模型 | **側邊欄**：填入網址和模型名稱即可，文件內容會送到你指定的伺服器 |
+| 已經在用 opencode 等開源 agent 框架 | **MCP**：讓自己的 agent 直接操作 Word、PowerPoint、Excel |
+
+模型服務必須相容 OpenAI API，而且模型要支援**工具呼叫（tool calling）**，否則 AI 只能聊天，無法修改檔案。模型支援圖片輸入時，AI 還能看截圖檢查排版。
 
 ## 功能
 
@@ -18,13 +30,15 @@
 
 - 對話會自動儲存。在側邊欄重新開啟**同一個檔案**，會接續上次的對話，AI 也看得到之前的內容。
 - 每個檔案的記憶各自獨立，不會互相參考。想讓所有對話都遵守的規則，請寫在 Settings 的 **Skills**。
-- 檔案改名或搬到別的資料夾後再開啟，會視為新檔案；還沒存檔的文件每次都是新對話。還沒存檔的舊對話，可以在同名文件的左上角選單找回。
+- 檔案改名或搬到別的資料夾後再開啟，會視為新檔案；還沒存檔的文件每次都是新對話。
+- 左上角選單的 **其他檔案的對話** 可以查看所有舊對話。檔案改名或搬家後，在這裡按 **搬到目前檔案繼續聊**，就能接回原本的對話（限同一種軟體）。
 - 對話太長時，回覆會變慢，也可能超過模型上限，可以從左上角選單按 **New Chat** 重新開始。
 
 ## 需要準備
 
 - Windows 10 / 11，以及桌面版 Office（2019 以上或 Microsoft 365）。Mac 請看[最下面](#macos)
-- LiteLLM 的網址、API Key 和模型名稱
+- 用側邊欄：模型服務的網址、API Key 和模型名稱（以下以 LiteLLM 為例）
+- 用 MCP：任何支援 HTTP MCP 的 agent，例如 opencode
 
 ## 安裝與啟動
 
@@ -43,8 +57,8 @@
 
 | 方式 | 適合 |
 | --- | --- |
-| [1. Office 側邊欄](#1-office-側邊欄) | 直接在 Word、PowerPoint、Excel 裡聊天，使用 LiteLLM 的模型 |
-| [2. MCP](#2-mcp) | 從 Claude Code、Cursor 等 AI 工具操作 Office，使用該工具的模型 |
+| [1. Office 側邊欄](#1-office-側邊欄) | 直接在 Word、PowerPoint、Excel 裡聊天，使用自己伺服器的模型 |
+| [2. MCP](#2-mcp) | 從 opencode 等 agent 操作 Office，使用該 agent 的模型 |
 
 ### 1. Office 側邊欄
 
@@ -66,13 +80,23 @@
 
 ### 2. MCP
 
-右鍵點系統匣圖示 → **複製 MCP JSON 設定**，貼到 AI 工具的 MCP 設定。
+以下指令擇一執行，網址請以系統匣選單「複製 MCP 網址」的結果為準。
 
-Claude Code 可以直接執行（網址請以「複製 MCP 網址」的結果為準）：
+**opencode**（v2）：
+
+```powershell
+opencode mcp add toolmen-offic-agent --url https://localhost:8765/mcp --global
+```
+
+**Claude Code**：
 
 ```powershell
 claude mcp add --scope user --transport http toolmen-offic-agent https://localhost:8765/mcp
 ```
+
+**其他工具**：右鍵點系統匣圖示 → **複製 MCP JSON 設定**，貼到該工具的 MCP 設定。
+
+加入後重新開啟 agent，就能直接說「把我開著的 Word 標題改成標楷體」。
 
 出現憑證錯誤時，請在系統匣選單切換成 **HTTP 模式**，再重新複製設定。側邊欄需要 HTTPS，切換後會無法使用。
 

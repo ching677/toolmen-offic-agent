@@ -118,3 +118,26 @@ def test_bridge_routes_to_the_sidebar_of_the_file():
     assert bridge._client("word")["ws"] is b
     bridge.unregister(b)
     assert bridge._client("word")["ws"] is a and bridge._client("excel") is None
+
+
+def test_move_chat_to_renamed_file(tmp_path, monkeypatch):
+    async def resolve(_cfg, _host, url):
+        return {"name": url.split("\\")[-1], "path": url} if url else None
+
+    monkeypatch.setattr(storage, "SESSIONS_DIR", tmp_path)
+    monkeypatch.setattr(server, "resolve_document", resolve)
+    chat = storage.create_session("old", "word", {"name": "old.docx", "path": r"C:\d\old.docx"})
+    with TestClient(server.app, base_url="http://127.0.0.1:8765") as client:
+
+        def move(host, url):
+            body = {"host": host, "document_url": url}
+            return client.post(f"/api/sessions/{chat['id']}/move", json=body).status_code
+
+        assert move("powerpoint", PPT["path"]) == 400
+        assert move("word", "") == 409
+        monkeypatch.setitem(agent._ACTIVE_STOPS, chat["id"], None)
+        assert move("word", r"C:\d\new.docx") == 409
+        monkeypatch.delitem(agent._ACTIVE_STOPS, chat["id"])
+        assert storage.get_session(chat["id"])["doc"]["name"] == "old.docx"
+        assert move("word", r"C:\d\new.docx") == 200
+        assert storage.get_session(chat["id"])["doc"]["name"] == "new.docx"

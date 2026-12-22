@@ -15,7 +15,7 @@ from openai import AsyncOpenAI
 from pydantic import BaseModel
 from starlette.routing import Route
 
-from .agent import request_stop, run_agent_turn
+from .agent import is_running, request_stop, run_agent_turn
 from .config import (
     SCREENSHOTS_DIR,
     STATIC_DIR,
@@ -129,6 +129,11 @@ class StopRequest(BaseModel):
 class SessionCreateRequest(BaseModel):
     name: str | None = None
     host: str | None = None
+    document_url: str = ""
+
+
+class SessionMoveRequest(BaseModel):
+    host: str
     document_url: str = ""
 
 
@@ -289,6 +294,24 @@ async def api_clear_session(session_id: str) -> dict[str, Any]:
         return clear_session(session_id)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/sessions/{session_id}/move")
+async def api_move_session(session_id: str, body: SessionMoveRequest) -> dict[str, Any]:
+    """Attach a chat to the file a sidebar is in, e.g. after that file was renamed or moved."""
+    doc = await _document(body.host, body.document_url)
+    try:
+        session = get_session(session_id)
+    except (FileNotFoundError, ValueError) as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    if session.get("host") not in (None, body.host):
+        raise HTTPException(status_code=400, detail="只能搬移同一種軟體的對話")
+    if doc is None:
+        raise HTTPException(status_code=409, detail="找不到目前開啟的檔案")
+    if is_running(session_id):  # its final save would undo the move
+        raise HTTPException(status_code=409, detail="這個對話還在執行，請等它完成")
+    session["host"], session["doc"] = body.host, doc
+    return save_session(session)
 
 
 # --- Chat SSE ---
