@@ -172,6 +172,22 @@
   .msg-action button { padding: 4px 10px; font-size: 12px; }
   .msg-action.confirm { border: 1px solid var(--border); border-radius: 8px; padding: 10px; color: var(--text); }
   .msg-action.confirm span { flex-basis: 100%; }
+  .approval { border: 1px solid var(--accent); border-radius: 8px; padding: 10px; background: var(--bg-2); font-size: 12px; display: flex; flex-direction: column; gap: 6px; overflow-wrap: anywhere; }
+  .approval.risky { border-color: var(--warn); }
+  .approval b { font-size: 13px; }
+  .approval .why { color: var(--warn); }
+  .approval ul { margin: 0; padding-left: 18px; color: var(--text-2); }
+  .approval .row-btns { display: flex; flex-wrap: wrap; gap: 6px; }
+  .approval .row-btns button { padding: 5px 11px; }
+  .composer-tools { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .composer-tools select { width: auto; max-width: 100%; padding: 3px 6px; font-size: 11px; }
+  .goto { color: var(--accent); cursor: pointer; text-decoration: underline dotted; }
+  .rev { border-bottom: 1px solid var(--border); padding: 9px 0; font-size: 12px; overflow-wrap: anywhere; }
+  .rev small { color: var(--text-muted); display: block; margin-bottom: 3px; }
+  .rev .ins { color: var(--ok); text-decoration: underline; }
+  .rev .del { color: var(--err); text-decoration: line-through; }
+  .rev .row-btns { display: flex; gap: 6px; margin-top: 6px; }
+  .rev .row-btns button { padding: 3px 9px; font-size: 11px; }
   .drop-overlay { position: fixed; inset: 0; background: rgba(15,17,21,.78); display: none; align-items: center; justify-content: center; z-index: 60; }
   .drop-overlay.show { display: flex; }
   .drop-box { border: 2px dashed var(--accent); padding: 36px 48px; border-radius: 12px; font-size: 15px; color: var(--accent); background: var(--bg-2); }
@@ -190,6 +206,11 @@
     <div class="other-note hidden" id="otherNote"></div>
     <div class="scroll" id="otherBody" style="flex:1;"></div>
     <div class="other-foot hidden" id="otherFoot"><button class="btn-primary" id="btnMoveChat"></button></div>
+  </div>
+  <div class="other hidden" id="revView">
+    <div class="other-bar"><button id="btnRevBack">‹ 返回</button><span id="revTitle">修訂清單</span></div>
+    <div class="scroll" id="revBody" style="flex:1;"></div>
+    <div class="other-foot hidden" id="revFoot"></div>
   </div>
   <!-- Top Bar -->
   <div class="topbar">
@@ -224,6 +245,7 @@
       <span class="badge"><span class="dot"></span>Connecting…</span>
     </div>
     <div class="status-actions">
+      <button class="pill hidden" id="btnRevisions" title="列出這份文件的追蹤修訂">修訂清單</button>
       <button class="pill hidden" id="btnTrackChanges" title="Toggle Word Track Changes">Track Changes</button>
       <button class="icon-btn" id="btnRefreshOffice" title="Refresh Office status">↻</button>
     </div>
@@ -247,6 +269,12 @@
         <textarea id="chatInput" placeholder="輸入指令… (Enter 送出, Shift+Enter 換行)"></textarea>
         <button class="btn-primary" id="btnSend">送出</button>
         <button class="btn-danger hidden" id="btnStop">停止</button>
+      </div>
+      <div class="composer-tools">
+        <select id="permMode" title="AI 修改檔案前要不要先問你。刪除、覆蓋等危險操作一定會問。">
+          <option value="ask">✋ 修改前詢問</option>
+          <option value="auto">⚡ 自動修改</option>
+        </select>
       </div>
     </div>
     <div class="footer">
@@ -450,7 +478,8 @@
       .replace(/`([^`]+)`/g, "<code>$1</code>")
       .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
       .replace(/\*([^*]+)\*/g, "<em>$1</em>")
-      .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener" style="color:var(--accent)">$1</a>');
+      .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener" style="color:var(--accent)">$1</a>')
+      .replace(/\[([^\]]+)\]\(goto:((?:[^()]|\([^()]*\))+)\)/g, '<a class="goto" data-goto="$2" title="跳到這個位置">$1</a>');
 
     for (let i = 0; i < lines.length; i++) {
       const ln = lines[i];
@@ -576,6 +605,7 @@
     } else {
       tcBtn.classList.add("hidden");
     }
+    $("btnRevisions").classList.toggle("hidden", tcBtn.classList.contains("hidden"));
 
     const sels = [];
     if (shows("word") && w.selection) sels.push(`Word選取: ${w.selection}`);
@@ -724,6 +754,90 @@
     btn.textContent = text;
     btn.onclick = onclick;
     return btn;
+  }
+
+  function postJson(url, body) {
+    return api(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  }
+
+  // The reply waits on the server until one of these buttons is pressed.
+  function createApprovalCard(req) {
+    const card = document.createElement("div");
+    card.className = `approval${req.risk ? " risky" : ""}`;
+    card.innerHTML = `<b>要讓 AI 這樣做嗎？${escHtml(req.title)}</b>`
+      + (req.risk ? `<div class="why">⚠ ${escHtml(req.risk)}</div>` : "")
+      + (req.lines.length ? `<ul>${req.lines.map((l) => `<li>${escHtml(l)}</li>`).join("")}</ul>` : "")
+      + (req.code ? `<pre style="max-height:180px;overflow:auto;"><code>${escHtml(req.code)}</code></pre>` : "");
+    const note = document.createElement("input");
+    note.placeholder = "拒絕時可以說明要怎麼改（選填）";
+    const row = document.createElement("div");
+    row.className = "row-btns";
+    const answer = async (decision) => {
+      row.querySelectorAll("button").forEach((b) => { b.disabled = true; });
+      try {
+        await postJson("/api/chat/approve", {
+          session_id: state.currentSession.id, call_id: req.id, decision, note: decision === "deny" ? note.value : "",
+        });
+      } catch (e) {
+        toast(e.message, true);
+      }
+      card.remove();
+    };
+    row.append(actionButton("允許", () => answer("once"), true));
+    if (!req.risk) row.append(actionButton("這個對話都允許", () => answer("always")));
+    row.append(actionButton("拒絕", () => answer("deny")));
+    card.append(note, row);
+    return card;
+  }
+
+  async function goTo(target) {
+    await postJson("/api/office/goto", { host: state.host, document_url: state.documentUrl, target });
+  }
+
+  const REV_TYPES = { insert: "新增", delete: "刪除", format: "格式", move: "搬移" };
+
+  async function showRevisions() {
+    const data = await api(`/api/office/word/revisions?${new URLSearchParams({ url: state.documentUrl })}`);
+    const list = data.revisions || [];
+    $("revTitle").textContent = `修訂清單（${data.total ?? list.length}）`;
+    $("revBody").innerHTML = list.map((r) => {
+      const kind = String(r.type || "").toLowerCase();
+      const cls = kind.includes("insert") ? "ins" : kind.includes("delete") ? "del" : "";
+      const label = Object.entries(REV_TYPES).find(([k]) => kind.includes(k))?.[1] || r.type;
+      return `<div class="rev"><small>${escHtml(label)} · ${escHtml(r.author || "")} · 第 ${(r.paragraph_index ?? 0) + 1} 段</small>
+        <span class="${cls}">${escHtml(r.text || "（格式變更）")}</span>
+        <div class="row-btns" data-rev="${r.index}"><button class="btn-outline" data-act="goto">跳過去</button><button class="btn-outline" data-act="accept">✔ 接受</button><button class="btn-outline" data-act="reject">✖ 拒絕</button></div></div>`;
+    }).join("") || `<div class="hint" style="padding:12px 0;">沒有追蹤修訂。</div>`;
+    if (data.total > list.length) $("revBody").insertAdjacentHTML("beforeend", `<div class="hint">只列出前 ${list.length} 項。</div>`);
+    $("revFoot").classList.toggle("hidden", !list.length);
+    $("revFoot").replaceChildren(revisionFooter(null));
+    $("revView").classList.remove("hidden");
+  }
+
+  function revisionFooter(confirming) {
+    const row = document.createElement("div");
+    row.className = "msg-action";
+    if (confirming) {
+      row.append(
+        `${confirming === "accept" ? "全部接受" : "全部拒絕"}後修訂記錄會消失。`,
+        actionButton("確定", () => changeRevisions(confirming, null), true),
+        actionButton("不要", () => $("revFoot").replaceChildren(revisionFooter(null))),
+      );
+    } else {
+      row.append(...["accept", "reject"].map((a) =>
+        actionButton(a === "accept" ? "全部接受" : "全部拒絕", () => $("revFoot").replaceChildren(revisionFooter(a)))));
+    }
+    return row;
+  }
+
+  async function changeRevisions(action, indices) {
+    if (state.isStreaming && action !== "goto") return toast("請等目前的回覆完成", true);
+    try {
+      await postJson("/api/office/word/revisions", { document_url: state.documentUrl, action, indices });
+      if (action !== "goto") await showRevisions();
+    } catch (e) {
+      toast(e.message, true);
+    }
   }
 
   // What can be done about a reply: continue an unfinished one, or put the file back.
@@ -995,7 +1109,10 @@
             const card = createToolCard(tc);
             toolCards.set(payload.id, { card, tc });
             toolsEl.appendChild(card);
+          } else if (ev === "approval") {
+            toolsEl.appendChild(createApprovalCard(payload));
           } else if (ev === "tool_end") {
+            toolsEl.querySelector(".approval")?.remove();
             const entry = toolCards.get(payload.id);
             if (entry) {
               Object.assign(entry.tc, { result: payload.result, is_error: payload.is_error, images: payload.images || [], done: true });
@@ -1129,6 +1246,7 @@
     $("cfgSearchProvider").value = cfg.web_search_provider || "duckduckgo";
     $("cfgSearchKey").value = cfg.web_search_api_key || "";
     $("cfgAllowRawCom").checked = !!cfg.allow_raw_com_exec;
+    $("permMode").value = cfg.permission_mode;
     renderFooter();
   }
 
@@ -1226,6 +1344,24 @@
       toast(err.message, true);
     }
   };
+  $("btnRevisions").onclick = () => showRevisions().catch((e) => toast(e.message, true));
+  $("btnRevBack").onclick = () => $("revView").classList.add("hidden");
+  $("revBody").onclick = (e) => {
+    const act = e.target.dataset?.act;
+    if (act) changeRevisions(act, [Number(e.target.parentElement.dataset.rev)]);
+  };
+  $("permMode").onchange = async (e) => {
+    try {
+      state.config = await postJson("/api/config", { permission_mode: e.target.value });
+    } catch (err) {
+      e.target.value = state.config.permission_mode;
+      toast(`沒有儲存：${err.message}`, true);
+    }
+  };
+  document.addEventListener("click", (e) => {
+    const link = e.target.closest?.("[data-goto]");
+    if (link) goTo(link.dataset.goto).catch((err) => toast(err.message, true));
+  });
   $("btnFollow").onclick = () => {
     state.followMode = !state.followMode;
     $("btnFollow").style.color = state.followMode ? "var(--accent)" : "var(--text-muted)";

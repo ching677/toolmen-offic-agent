@@ -74,6 +74,7 @@ class AppConfig:
     context_tokens: int = 32000
     thinking_effort: str = "none"
     allow_raw_com_exec: bool = False
+    permission_mode: str = "auto"
     driver_mode: str = "auto"
     use_https: str = "auto"
     ssl_certfile: str = ""
@@ -129,6 +130,7 @@ _ENV_MAP = {
     "context_tokens": "CONTEXT_TOKENS",
     "thinking_effort": "THINKING_EFFORT",
     "allow_raw_com_exec": "ALLOW_RAW_COM_EXEC",
+    "permission_mode": "PERMISSION_MODE",
     "driver_mode": "DRIVER_MODE",
     "use_https": "USE_HTTPS",
     "ssl_certfile": "SSL_CERTFILE",
@@ -183,6 +185,10 @@ def _set_typed(cfg: AppConfig, key: str, value: Any) -> None:
             cfg.use_https = u
     elif key in ("allow_raw_com_exec", "follow_mode"):
         setattr(cfg, key, _parse_bool(value, getattr(cfg, key)))
+    elif key == "permission_mode":
+        m = str(value).strip().lower()
+        if m in ("ask", "auto"):
+            cfg.permission_mode = m
     elif key == "web_search_provider":
         p = str(value).strip().lower()
         if p in ("duckduckgo", "brave", "serper"):

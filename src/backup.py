@@ -11,8 +11,8 @@ from . import config
 from .com_worker import run_com
 from .office import excel, powerpoint, word
 from .office_js_bridge import host_for_tool
-from .scope import _DOC_ARG, CROSS_APP_READS, same_document
-from .tool_registry import TOOL_SCHEMAS
+from .permissions import changes_file
+from .scope import _DOC_ARG, same_document
 
 KEEP_PER_CHAT = 10
 _FIND = {
@@ -21,12 +21,6 @@ _FIND = {
     "excel": excel._get_excel_and_wb,
 }
 _EXT = {"word": ".docx", "powerpoint": ".pptx", "excel": ".xlsx"}
-_READS = CROSS_APP_READS | {"word_get_ooxml", "ppt_verify_slides"}
-_READ_ACTIONS = {"list", "get", "read"}
-_DEFAULT_ACTION = {
-    s["function"]["name"]: s["function"]["parameters"].get("properties", {}).get("action", {}).get("default")
-    for s in TOOL_SCHEMAS
-}
 
 
 def folder(session_id: str) -> Path:
@@ -35,9 +29,7 @@ def folder(session_id: str) -> Path:
 
 def edits_document(name: str, args: dict[str, Any], host: str, doc: dict[str, Any]) -> bool:
     """Whether this call may change the chat's own file."""
-    if host_for_tool(name, args) != host or name in _READS or name.endswith("_open_or_new"):
-        return False
-    if (args.get("action") or _DEFAULT_ACTION.get(name)) in _READ_ACTIONS:
+    if host_for_tool(name, args) != host or not changes_file(name, args):
         return False
     target = args.get("document" if name == "office_exec_com" else _DOC_ARG[host]) or ""
     return str(target).strip().lower() in {doc["name"].lower(), (doc["path"] or doc["name"]).lower()}

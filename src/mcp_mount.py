@@ -8,6 +8,8 @@ from mcp.server.lowlevel import Server
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 
 from .config import load_config
+from .office_js_bridge import host_for_tool
+from .permissions import READ_ONLY
 from .tool_registry import available_tools, execute_tool_async
 
 
@@ -20,6 +22,11 @@ async def _on_list_tools(
             name=s["function"]["name"],
             description=s["function"].get("description", ""),
             input_schema=s["function"].get("parameters", {"type": "object", "properties": {}}),
+            # Lets the agent on the other side decide when to ask its user.
+            annotations=types.ToolAnnotations(
+                read_only_hint=s["function"]["name"] in READ_ONLY
+                or (host_for_tool(s["function"]["name"]) is None and s["function"]["name"] not in ("write_text_file", "office_exec_com"))
+            ),
         )
         for s in available_tools(load_config())
     ]

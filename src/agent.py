@@ -20,6 +20,7 @@ from .context import (
     transcript_chunks,
 )
 from .driver import effective_driver, get_unified_office_status
+from .permissions import changes_file, describe, risk
 from .prompts import build_system_prompt
 from .scope import bind_tool_call, describe_scope, scope_status, tools_for_host
 from .storage import list_skills, save_session
@@ -31,6 +32,18 @@ T = TypeVar("T")
 
 # Active run cancellation events keyed by session_id
 _ACTIVE_STOPS: dict[str, asyncio.Event] = {}
+
+
+# Edits waiting for the user's answer, by session and tool call
+_PENDING: dict[tuple[str, str], asyncio.Future[dict[str, Any]]] = {}
+
+
+def answer_approval(session_id: str, call_id: str, decision: str, note: str = "") -> bool:
+    waiting = _PENDING.get((session_id, call_id))
+    if waiting is None or waiting.done():
+        return False
+    waiting.set_result({"decision": decision, "note": note})
+    return True
 
 
 def is_running(session_id: str) -> bool:
@@ -314,6 +327,29 @@ async def run_agent_turn(
                             "Send them again, in smaller steps if they are long."
                         )
                     bound_args = bind_tool_call(tool_name, args, host, doc)
+                    reason = risk(tool_name, bound_args)
+                    if reason or (
+                        cfg.permission_mode == "ask"
+                        and not session.get("allow_edits")
+                        and changes_file(tool_name, bound_args)
+                    ):
+                        entry["result"] = "(waiting for the user's approval; not run)"
+                        waiting = _PENDING[session_id, call_id] = asyncio.get_running_loop().create_future()
+                        try:
+                            yield _sse(
+                                "approval", {"id": call_id, "risk": reason, **describe(tool_name, bound_args)}
+                            )
+                            answer = await _unless_stopped(waiting, stop_event)
+                        finally:
+                            _PENDING.pop((session_id, call_id), None)
+                        if answer["decision"] == "deny":
+                            raise PermissionError(
+                                "The user declined this change, so nothing was changed. Do not try it again in another way."
+                                + (f" They said: {answer['note']}" if answer["note"] else " Ask what they would like instead.")
+                            )
+                        if answer["decision"] == "always" and not reason:
+                            session["allow_edits"] = True
+                        entry["result"] = "(interrupted; it may or may not have been applied)"
                 except (PermissionError, ValueError) as exc:
                     res = tool_error(str(exc))
                 else:

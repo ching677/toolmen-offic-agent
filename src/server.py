@@ -5,7 +5,7 @@ import ipaddress
 import socket
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, AsyncIterator
+from typing import Any, AsyncIterator, Literal
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, File, HTTPException, Query, UploadFile, WebSocket, WebSocketDisconnect
@@ -15,8 +15,8 @@ from openai import AsyncOpenAI
 from pydantic import BaseModel
 from starlette.routing import Route
 
-from . import backup
-from .agent import is_running, request_stop, run_agent_turn
+from . import backup, goto
+from .agent import answer_approval, is_running, request_stop, run_agent_turn
 from .config import (
     SCREENSHOTS_DIR,
     STATIC_DIR,
@@ -29,6 +29,7 @@ from .config import (
 )
 from .driver import get_unified_office_status
 from .mcp_mount import mcp_asgi_app, mcp_lifespan
+from .office import word_review
 from .office_js_bridge import office_js_bridge
 from .scope import HOST_LABELS, resolve_document, same_document
 from .storage import (
@@ -138,6 +139,25 @@ class SessionMoveRequest(BaseModel):
     document_url: str = ""
 
 
+class ApprovalRequest(BaseModel):
+    session_id: str
+    call_id: str
+    decision: Literal["once", "always", "deny"]
+    note: str = ""
+
+
+class GotoRequest(BaseModel):
+    host: str
+    document_url: str = ""
+    target: str
+
+
+class RevisionRequest(BaseModel):
+    document_url: str = ""
+    action: Literal["accept", "reject", "goto"]
+    indices: list[int] | None = None  # None means all
+
+
 class RestoreRequest(BaseModel):
     backup_id: str
 
@@ -216,6 +236,43 @@ async def _document(host: str, url: str) -> dict[str, str] | None:
 @app.get("/api/office/document")
 async def api_office_document(host: str = Query(...), url: str = Query("")) -> dict[str, Any]:
     return {"host": host, "doc": await _document(host, url)}
+
+
+@app.post("/api/office/goto")
+async def api_office_goto(body: GotoRequest) -> dict[str, Any]:
+    doc = await _document(body.host, body.document_url)
+    try:
+        await asyncio.to_thread(goto.go, body.target, body.host, (doc["path"] or doc["name"]) if doc else None)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"無法跳到這個位置：{exc}") from exc
+    return {"ok": True}
+
+
+async def _word_revisions(document_url: str, **args: Any) -> dict[str, Any]:
+    doc = await _document("word", document_url)
+    if doc is None:
+        raise HTTPException(status_code=409, detail="找不到目前開啟的檔案")
+    args["doc_name"] = doc["path"] or doc["name"]
+    try:
+        if args["action"] == "goto":
+            await asyncio.to_thread(word_review.goto_revision, args["indices"][0], args["doc_name"])
+            return {"ok": True}
+        return await asyncio.to_thread(word_review.HANDLERS["word_revisions"], **args)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/office/word/revisions")
+async def api_list_revisions(url: str = Query("")) -> dict[str, Any]:
+    return await _word_revisions(url, action="list")
+
+
+@app.post("/api/office/word/revisions")
+async def api_change_revisions(body: RevisionRequest) -> dict[str, Any]:
+    if body.action == "goto" and not body.indices:
+        raise HTTPException(status_code=400, detail="indices is empty")
+    target = {"all": True} if body.indices is None else {"indices": body.indices}
+    return await _word_revisions(body.document_url, action=body.action, **target)
 
 
 @app.post("/api/office/word/track-changes")
@@ -379,6 +436,13 @@ async def api_chat(body: ChatRequest) -> StreamingResponse:
             "X-Session-Id": session["id"],
         },
     )
+
+
+@app.post("/api/chat/approve")
+async def api_chat_approve(body: ApprovalRequest) -> dict[str, Any]:
+    if not answer_approval(body.session_id, body.call_id, body.decision, body.note.strip()):
+        raise HTTPException(status_code=409, detail="這項修改已經不在等待確認")
+    return {"ok": True}
 
 
 @app.post("/api/chat/stop")

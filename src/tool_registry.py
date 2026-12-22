@@ -7,26 +7,10 @@ from typing import Any, Callable
 from .config import AppConfig, load_config
 from .driver import effective_driver
 from .ocr import pdf_to_images, read_pdf
-from .office import excel, powerpoint, word
+from .office import excel, excel_analysis, excel_data, powerpoint, ppt_design, word, word_refs, word_review
+from .office.schema import tool as _fn
 from .office_js_bridge import host_for_tool, office_js_bridge
 from . import tools_common
-
-
-def _fn(name: str, description: str, properties: dict[str, Any], required: list[str] | None = None) -> dict[str, Any]:
-    schema: dict[str, Any] = {
-        "type": "function",
-        "function": {
-            "name": name,
-            "description": description,
-            "parameters": {
-                "type": "object",
-                "properties": properties,
-            },
-        },
-    }
-    if required:
-        schema["function"]["parameters"]["required"] = required
-    return schema
 
 
 TOOL_SCHEMAS: list[dict[str, Any]] = [
@@ -787,6 +771,11 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     ),
 ]
 
+# Newer features live in their own modules: SCHEMAS, HANDLERS, and READ_ONLY calls that change nothing.
+FEATURES = (word_review, word_refs, excel_data, excel_analysis, ppt_design)
+for _module in FEATURES:
+    TOOL_SCHEMAS += _module.SCHEMAS
+
 
 def _build_handlers(cfg: AppConfig) -> dict[str, Callable[..., dict[str, Any]]]:
     return {
@@ -850,6 +839,7 @@ def _build_handlers(cfg: AppConfig) -> dict[str, Callable[..., dict[str, Any]]]:
         "excel_manage_cells": excel.excel_manage_cells,
         "excel_import_csv": excel.excel_import_csv,
         "excel_screenshot": excel.excel_screenshot,
+        **{name: fn for module in FEATURES for name, fn in module.HANDLERS.items()},
     }
 
 

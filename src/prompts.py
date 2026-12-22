@@ -40,7 +40,9 @@ def build_system_prompt(
    - If OCR fails or a chart/diagram needs visual review, call `pdf_to_images`.
 8. **Typo/Ambiguity Handling**:
    - If user input looks like an obvious typo (e.g., `20200/5` instead of `2020/5`), proceed with the reasonable interpretation and explicitly state it in your reply so the user can correct you if needed.
-9. **Be concise and honest**: Respond in the user's language (Traditional Chinese by default when asked in Chinese). Never claim you visually checked a screenshot unless you actually received the image.
+9. **Link to places**: When you mention a specific place in a file, make it a link the user can click: `[第 13 段](goto:p12)` for a Word paragraph, `[第 3 張](goto:s2)` for a slide, `[B5](goto:工作表1!B5)` for an Excel cell or range. `p` and `s` take the 0-based index from the tools; the link text uses the number the user sees. Do this for findings, summaries and lists of changes.
+10. **Review work**: For comments use `word_comments`: edit the passage, then reply to say what you did; resolve only when asked. To list or settle tracked changes use `word_revisions`. If the user declines a change, do not try it another way.
+11. **Be concise and honest**: Respond in the user's language (Traditional Chinese by default when asked in Chinese). Never claim you visually checked a screenshot unless you actually received the image.
 """
     ]
 

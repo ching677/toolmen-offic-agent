@@ -1,0 +1,129 @@
+"""Asking before edits, clickable places and the revision list, with a scripted model and no Office."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+from fastapi.testclient import TestClient
+
+from src import agent, goto, permissions, server
+from src.config import AppConfig
+from tests.test_long_chats import call, chat, run, sent, text  # noqa: F401  (run is a fixture)
+
+ASK = AppConfig(chat_model="m", permission_mode="ask")
+DELETE_ALL = json.dumps({"operations": [{"op": "delete", "index": i} for i in range(6)]})
+
+
+def answer(session, decision, note=""):
+    def during(event):
+        if event.startswith("event: approval"):
+            data = json.loads(event.split("data: ", 1)[1])
+            during.asked.append(data)
+            assert agent.answer_approval(session["id"], data["id"], decision, note)
+
+    during.asked = []
+    return during
+
+
+def test_auto_mode_does_not_ask(run):  # noqa: F811
+    session, asked = chat(), None
+    asked = answer(session, "deny")
+    run(session, "改", call(), text("ok"), during=asked)
+    assert not asked.asked and run.executed == ["word_write_paragraphs"]
+
+
+def test_ask_mode_runs_after_yes_and_asks_every_time(run):  # noqa: F811
+    session = chat()
+    during = answer(session, "once")
+    run(session, "改", call(), call(), text("ok"), cfg=ASK, during=during)
+    assert len(during.asked) == 2 and len(run.executed) == 2 and run.snapshots == 1
+
+
+def test_no_means_nothing_runs_and_the_model_hears_why(run):  # noqa: F811
+    session = chat()
+    run(session, "改", call(), text("ok"), cfg=ASK, during=answer(session, "deny", "只改標題"))
+    assert run.executed == [] and run.snapshots == 0
+    assert "只改標題" in sent(run.requests[1]) and "declined" in sent(run.requests[1])
+
+
+def test_always_covers_this_chat_but_not_risky_changes(run):  # noqa: F811
+    session = chat()
+    during = answer(session, "always")
+    run(session, "改", call(), call(), call(arguments=DELETE_ALL), text("ok"), cfg=ASK, during=during)
+    assert [bool(a["risk"]) for a in during.asked] == [False, True] and len(run.executed) == 3
+    other = chat()
+    during = answer(other, "once")
+    run(other, "改", call(), text("ok"), cfg=ASK, during=during)
+    assert len(during.asked) == 1
+
+
+def test_risky_changes_ask_in_auto_mode(run):  # noqa: F811
+    session = chat()
+    during = answer(session, "deny")
+    run(session, "全刪", call(arguments=DELETE_ALL), text("ok"), during=during)
+    assert during.asked[0]["risk"] and run.executed == []
+
+
+def test_reading_never_asks(run):  # noqa: F811
+    session = chat()
+    during = answer(session, "deny")
+    run(session, "看", call("word_get_document_text", "{}"), text("ok"), cfg=ASK, during=during)
+    assert not during.asked and run.executed == ["word_get_document_text"]
+
+
+def test_stop_while_waiting_runs_nothing(run):  # noqa: F811
+    session = chat()
+    run(session, "改", call(), text("ok"), cfg=ASK,
+        during=lambda e: e.startswith("event: approval") and agent.request_stop(session["id"]))
+    assert run.executed == [] and not agent._PENDING
+    assert "not run" in session["messages"][-1]["tool_calls"][0]["result"]
+
+
+def test_every_tool_is_labelled_and_described():
+    for name in (s["function"]["name"] for s in permissions.TOOL_SCHEMAS):
+        assert permissions.describe(name, {})["title"]
+        if permissions.changes_file(name, {"app_name": "word"}):
+            assert name in permissions._LABELS, name
+    card = permissions.describe("office_exec_com", {"code": "doc.Close()"})
+    assert card["code"] == "doc.Close()"
+
+
+@pytest.mark.parametrize(
+    "target, want",
+    [("p12", ("word", (12,))), ("s0", ("powerpoint", (0,))), ("Sheet1!B5", ("excel", ("Sheet1", "B5"))),
+     ("%E9%8A%B7%E5%94%AE!A1:C3", ("excel", ("銷售", "A1:C3"))), ("'a!b'!$B$2", ("excel", ("a!b", "$B$2")))],
+)
+def test_places(target, want):
+    assert goto.parse(target) == want
+
+
+@pytest.mark.parametrize("target", ["", "x1", "p-1", "Sheet1!", "javascript:alert(1)"])
+def test_bad_places(target):
+    with pytest.raises(ValueError):
+        goto.parse(target)
+
+
+def test_place_and_revision_endpoints_use_the_sidebars_file(monkeypatch):
+    seen = []
+
+    async def resolve(_cfg, _host, url):
+        return {"name": "a.docx", "path": url} if url else None
+
+    monkeypatch.setattr(server, "resolve_document", resolve)
+    monkeypatch.setattr(goto.word_review, "goto", lambda *a: seen.append(a), raising=False)
+    monkeypatch.setattr(goto.excel_analysis, "goto", lambda *a: seen.append(a), raising=False)
+    monkeypatch.setitem(server.word_review.HANDLERS, "word_revisions", lambda **k: seen.append(k) or {"total": 0, "revisions": []})
+    client, url = TestClient(server.app, base_url="http://127.0.0.1"), r"C:\d\a.docx"
+    assert client.post("/api/office/goto", json={"host": "word", "document_url": url, "target": "p3"}).status_code == 200
+    assert client.post("/api/office/goto", json={"host": "word", "document_url": url, "target": "表!A1"}).status_code == 200
+    assert client.post("/api/office/goto", json={"host": "word", "document_url": url, "target": "??"}).status_code == 400
+    assert client.get("/api/office/word/revisions", params={"url": url}).json() == {"total": 0, "revisions": []}
+    post = lambda **k: client.post("/api/office/word/revisions", json={"document_url": url, **k}).status_code  # noqa: E731
+    assert post(action="accept", indices=[2]) == 200 and post(action="reject", indices=None) == 200
+    assert post(action="goto", indices=None) == 400
+    assert client.get("/api/office/word/revisions").status_code == 409
+    assert seen == [
+        (3, url), ("表", "A1", None), {"action": "list", "doc_name": url},
+        {"action": "accept", "doc_name": url, "indices": [2]}, {"action": "reject", "doc_name": url, "all": True},
+    ]

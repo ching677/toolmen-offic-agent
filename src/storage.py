@@ -98,6 +98,7 @@ def clear_session(session_id: str) -> dict[str, Any]:
     session["messages"] = []
     session.pop("summary", None)
     session.pop("undo_restore", None)
+    session.pop("allow_edits", None)
     session["stats"] = {"input_tokens": 0, "output_tokens": 0}
     return save_session(session)
 
