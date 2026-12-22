@@ -168,6 +168,10 @@
   .warn-box { padding: 8px 10px; border-radius: 6px; border: 1px solid rgba(251,191,36,.45); background: rgba(251,191,36,.08); color: var(--warn); font-size: 11px; }
 
   /* Drag overlay & Lightbox */
+  .msg-action { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; color: var(--text-muted); overflow-wrap: anywhere; }
+  .msg-action button { padding: 4px 10px; font-size: 12px; }
+  .msg-action.confirm { border: 1px solid var(--border); border-radius: 8px; padding: 10px; color: var(--text); }
+  .msg-action.confirm span { flex-basis: 100%; }
   .drop-overlay { position: fixed; inset: 0; background: rgba(15,17,21,.78); display: none; align-items: center; justify-content: center; z-index: 60; }
   .drop-overlay.show { display: flex; }
   .drop-box { border: 2px dashed var(--accent); padding: 36px 48px; border-radius: 12px; font-size: 15px; color: var(--accent); background: var(--bg-2); }
@@ -288,6 +292,11 @@
               <option value="high">high</option>
             </select>
           </div>
+        </div>
+        <div class="field">
+          <label>模型上下文長度（tokens）</label>
+          <input id="cfgContext" type="number" min="8000" step="1000" />
+          <div class="hint">填模型伺服器實際設定的大小。對話接近上限時，會自動把較早的內容整理成摘要。</div>
         </div>
         <div style="display:flex;gap:8px;align-items:center;margin-top:4px;">
           <button class="btn-outline" id="btnTestConn">測試 LiteLLM 連線</button>
@@ -684,9 +693,92 @@
     $("emptyState").classList.toggle("hidden", msgs.length > 0);
     const container = $("messages");
     container.innerHTML = "";
-    msgs.forEach((m) => container.appendChild(renderMessageNode(m)));
+    const summary = state.currentSession?.summary;
+    msgs.forEach((m, i) => {
+      if (summary && i === summary.upto) container.appendChild(createSummaryNode(summary));
+      const node = renderMessageNode(m);
+      if (m.role === "assistant") node.append(...createMessageActions(m, i === msgs.length - 1));
+      container.appendChild(node);
+    });
     $("chatScroll").scrollTop = $("chatScroll").scrollHeight;
     renderFooter();
+  }
+
+  function createSummaryNode(summary) {
+    const d = document.createElement("details");
+    d.className = "block";
+    d.innerHTML = `<summary><span>🗜 以上對話太長，AI 現在只記得摘要</span><span>查看</span></summary><div class="block-body">${escHtml(summary.text)}</div>`;
+    return d;
+  }
+
+  function actionRow(text, ...buttons) {
+    const row = document.createElement("div");
+    row.className = "msg-action";
+    row.append(text, ...buttons);
+    return row;
+  }
+
+  function actionButton(text, onclick, primary = false) {
+    const btn = document.createElement("button");
+    btn.className = primary ? "btn-primary" : "btn-outline";
+    btn.textContent = text;
+    btn.onclick = onclick;
+    return btn;
+  }
+
+  // What can be done about a reply: continue an unfinished one, or put the file back.
+  function createMessageActions(msg, isLast) {
+    const rows = [];
+    if (msg.incomplete) {
+      const why = {
+        stopped: "已停止",
+        limit: "步驟較多，先暫停",
+        length: "回覆太長，被模型截斷",
+        error: `發生錯誤：${msg.incomplete.message || ""}`,
+      }[msg.incomplete.reason] || "連線中斷";
+      rows.push(actionRow(`⚠ 還沒做完（${why}）`, ...(isLast ? [actionButton("▶ 繼續", () => sendMessage("繼續"), true)] : [])));
+    }
+    const undo = state.currentSession.undo_restore;
+    if (msg.reverted) {
+      const first = undo && state.currentSession.messages[undo.messages[0]] === msg;
+      rows.push(actionRow("↩ 這次修改已復原", ...(first ? [actionButton("取消復原", (e) => confirmRestore(e.target, undo, true))] : [])));
+    } else if (msg.backup) {
+      rows.push(actionRow("", actionButton("↩ 復原這次修改", (e) => confirmRestore(e.target, msg.backup, false))));
+    }
+    if (msg.backup_error) rows.push(actionRow("⚠ 這次修改沒有備份，無法一鍵復原"));
+    return rows;
+  }
+
+  // Office blocks window.confirm in sidebars, so ask inside the message.
+  function confirmRestore(btn, backup, isUndo) {
+    if (state.isStreaming) return toast("請等目前的回覆完成", true);
+    const doc = state.currentSession.doc;
+    const inPlace = doc?.path && !/^https?:/i.test(doc.path) && backup.path === doc.path;
+    const text = inPlace
+      ? `「${doc.name}」會回到${isUndo ? "復原之前" : "這次修改之前"}的內容並存檔，之後的修改（包含你自己改的）也會一起取消。檔案會關閉再重新打開，請再按一次 Open Agent 開啟側邊欄。`
+      : `會用新視窗打開${isUndo ? "復原之前" : "這次修改之前"}的版本，目前的檔案不會變動。`;
+    const row = btn.closest(".msg-action");
+    const ok = actionButton(isUndo ? "確定取消復原" : "確定復原", async () => {
+      ok.disabled = true;
+      ok.textContent = "處理中…";
+      try {
+        const res = await api(`/api/sessions/${state.currentSession.id}/restore`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ backup_id: backup.id }),
+        });
+        state.currentSession = res.session;
+        toast(res.in_place ? (isUndo ? "已取消復原" : "已復原") : `已在新視窗打開：${res.name}`);
+      } catch (e) {
+        toast(e.message, true);
+      }
+      renderMessages();
+    }, true);
+    row.classList.add("confirm");
+    const label = document.createElement("span");
+    label.textContent = text;
+    row.replaceChildren(label, ok, actionButton("不要", renderMessages));
+    row.scrollIntoView({ block: "nearest" });
   }
 
   // Chats of this sidebar's file only.
@@ -819,10 +911,10 @@
     $("chatInput").disabled = flag;
   }
 
-  async function sendMessage() {
-    const text = $("chatInput").value.trim();
+  async function sendMessage(preset = "") {
+    const text = preset || $("chatInput").value.trim();
     if (!text || state.isStreaming) return;
-    $("chatInput").value = "";
+    if (!preset) $("chatInput").value = "";
     await state.ready.catch(() => {}); // never send before the sidebar knows its file
     if (!state.currentSession) {
       await refreshDocument();
@@ -844,7 +936,8 @@
     thinkEl.innerHTML = `<summary><span>💭 Thinking</span><span>展開</span></summary><div class="block-body"></div>`;
     const toolsEl = document.createElement("div"); toolsEl.style.display = "flex"; toolsEl.style.flexDirection = "column"; toolsEl.style.gap = "6px";
     const bodyEl = document.createElement("div"); bodyEl.className = "msg-body md";
-    wrap.append(roleEl, thinkEl, toolsEl, bodyEl);
+    const noticeEl = document.createElement("div"); noticeEl.className = "hint";
+    wrap.append(roleEl, noticeEl, thinkEl, toolsEl, bodyEl);
     container.appendChild(wrap);
     const toolCards = new Map();
     const scrollBottom = () => { $("chatScroll").scrollTop = $("chatScroll").scrollHeight; };
@@ -865,7 +958,8 @@
         }),
         signal: state.abortCtrl.signal,
       });
-      if (!resp.ok) throw new Error(`${resp.status} ${resp.statusText}`);
+      if (!resp.ok) $("chatInput").value = text; // not received, so let the user send it again
+      if (!resp.ok) throw new Error((await resp.json().catch(() => ({}))).detail || `${resp.status} ${resp.statusText}`);
 
       const reader = resp.body.getReader();
       const decoder = new TextDecoder();
@@ -886,7 +980,9 @@
           if (!dataLine) continue;
           const payload = JSON.parse(dataLine);
 
-          if (ev === "thinking") {
+          if (ev === "notice") {
+            noticeEl.textContent = payload.message;
+          } else if (ev === "thinking") {
             liveAssistant.thinking += payload.delta;
             thinkEl.classList.remove("hidden");
             thinkEl.querySelector(".block-body").textContent = liveAssistant.thinking;
@@ -920,8 +1016,7 @@
             renderSessionDropdown();
             refreshOfficeStatus();
           } else if (ev === "error") {
-            liveAssistant.content += `\n\n**Error:** ${payload.message}`;
-            bodyEl.innerHTML = renderMarkdown(liveAssistant.content);
+            bodyEl.innerHTML = renderMarkdown(`${liveAssistant.content}\n\n**Error:** ${payload.message}`);
             toast(payload.message, true);
           }
           scrollBottom();
@@ -930,12 +1025,18 @@
     } catch (err) {
       if (err.name !== "AbortError") {
         toast(err.message, true);
-        liveAssistant.content += `\n\n**Error:** ${err.message}`;
-        bodyEl.innerHTML = renderMarkdown(liveAssistant.content);
+        bodyEl.innerHTML = renderMarkdown(`${liveAssistant.content}\n\n**Error:** ${err.message}`);
       }
     } finally {
+      clearTimeout(state.abortTimer);
       setStreaming(false);
       state.abortCtrl = null;
+    }
+    // The saved chat knows whether the reply finished and which backup belongs to it.
+    const saved = await api(`/api/sessions/${state.currentSession.id}`).catch(() => null);
+    if (saved && saved.messages.length >= state.currentSession.messages.length && !state.isStreaming) {
+      state.currentSession = saved;
+      renderMessages();
     }
   }
 
@@ -948,7 +1049,9 @@
         body: JSON.stringify({ session_id: state.currentSession.id }),
       });
     } catch {}
-    if (state.abortCtrl) state.abortCtrl.abort();
+    // The reply ends by itself within a moment, unless an Office step is still running.
+    const ctrl = state.abortCtrl;
+    if (ctrl) state.abortTimer = setTimeout(() => ctrl.abort(), 5000);
   }
 
   async function uploadFiles(fileList) {
@@ -1014,6 +1117,7 @@
     $("cfgApiKey").value = cfg.litellm_api_key || "";
     $("cfgChatModel").value = cfg.chat_model || "";
     $("cfgTemp").value = cfg.temperature ?? 0.2;
+    $("cfgContext").value = cfg.context_tokens;
     $("cfgThinking").value = cfg.thinking_effort || "none";
     $("cfgOcrModel").value = cfg.ocr_model || "";
     $("cfgOcrBaseUrl").value = cfg.ocr_base_url || "";
@@ -1034,6 +1138,7 @@
       litellm_api_key: $("cfgApiKey").value.trim(),
       chat_model: $("cfgChatModel").value.trim(),
       temperature: parseFloat($("cfgTemp").value || "0.2"),
+      context_tokens: parseInt($("cfgContext").value || "32000", 10),
       thinking_effort: $("cfgThinking").value,
       ocr_model: $("cfgOcrModel").value.trim(),
       ocr_base_url: $("cfgOcrBaseUrl").value.trim(),
@@ -1131,7 +1236,7 @@
     const cur = document.documentElement.getAttribute("data-theme") || "dark";
     applyTheme(cur === "dark" ? "light" : "dark");
   };
-  $("btnSend").onclick = sendMessage;
+  $("btnSend").onclick = () => sendMessage();
   $("btnStop").onclick = stopGeneration;
   $("chatInput").addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey) {

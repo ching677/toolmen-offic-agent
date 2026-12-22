@@ -71,6 +71,7 @@ class AppConfig:
     ocr_api_key: str = ""
     ocr_concurrency: int = 4
     temperature: float = 0.2
+    context_tokens: int = 32000
     thinking_effort: str = "none"
     allow_raw_com_exec: bool = False
     driver_mode: str = "auto"
@@ -125,6 +126,7 @@ _ENV_MAP = {
     "ocr_api_key": "OCR_API_KEY",
     "ocr_concurrency": "OCR_CONCURRENCY",
     "temperature": "TEMPERATURE",
+    "context_tokens": "CONTEXT_TOKENS",
     "thinking_effort": "THINKING_EFFORT",
     "allow_raw_com_exec": "ALLOW_RAW_COM_EXEC",
     "driver_mode": "DRIVER_MODE",
@@ -165,6 +167,8 @@ def load_config() -> AppConfig:
 def _set_typed(cfg: AppConfig, key: str, value: Any) -> None:
     if key == "temperature":
         cfg.temperature = max(0.0, min(2.0, _parse_float(value, cfg.temperature)))
+    elif key == "context_tokens":
+        cfg.context_tokens = max(8000, min(2_000_000, _parse_int(value, cfg.context_tokens)))
     elif key == "port":
         cfg.port = _parse_int(value, cfg.port)
     elif key == "ocr_concurrency":

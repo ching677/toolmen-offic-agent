@@ -32,7 +32,15 @@ Claude 和 ChatGPT 已經有官方的 Office 增益集，有帳號和額度時�
 - 每個檔案的記憶各自獨立，不會互相參考。想讓所有對話都遵守的規則，請寫在 Settings 的 **Skills**。
 - 檔案改名或搬到別的資料夾後再開啟，會視為新檔案；還沒存檔的文件每次都是新對話。
 - 左上角選單的 **其他檔案的對話** 可以查看所有舊對話。檔案改名或搬家後，在這裡按 **搬到目前檔案繼續聊**，就能接回原本的對話（限同一種軟體）。
-- 對話太長時，回覆會變慢，也可能超過模型上限，可以從左上角選單按 **New Chat** 重新開始。
+- 對話太長時，會自動把較早的內容整理成摘要給 AI，畫面上仍看得到完整對話。請到 **Settings → 模型上下文長度** 填入模型實際的大小（預設 32000）。
+
+### 中斷與復原
+
+- **繼續**：回覆因為斷線、出錯、按停止或步驟太多而沒做完時，已完成的步驟會保留，按 **▶ 繼續** 就會接著做。
+- **復原這次修改**：AI 每次修改檔案前會先備份（包含你還沒存檔的內容）。按回覆下方的 **↩ 復原這次修改**，檔案會回到修改前並存檔，之後的修改也會一起取消；按錯時可以 **取消復原**。
+  - 檔案會關閉再重新打開，需要再按一次 **Open Agent**。
+  - 還沒存檔、放在雲端或唯讀的檔案，會改用新視窗打開修改前的版本，原檔不變。
+  - 每個對話保留最近 10 份備份，清空或刪除對話時會一併刪除。只有 Windows 側邊欄有這個功能，透過 MCP 的修改不會備份。
 
 ## 需要準備
 
@@ -117,7 +125,7 @@ claude mcp add --scope user --transport http toolmen-offic-agent https://localho
 | 側邊欄空白或打不開 | 確認程式開著且為 HTTPS 模式。憑證約 30 天到期，重新執行 `npx office-addin-dev-certs install` 後重啟程式 |
 | 增益集清單找不到側邊欄 | 再選一次 **安裝 Office 側邊欄**，然後關閉所有 Office 視窗再重開 |
 | AI 抓不到開著的檔案 | 關閉 Office 裡的對話框、離開儲存格編輯狀態；程式和 Office 不要一個用系統管理員身分、一個不用 |
-| 想復原 AI 的修改 | 在 Office 按 `Ctrl+Z`。AI 修改後不會自動存檔 |
+| 想復原 AI 的修改 | 按回覆下方的 **↩ 復原這次修改**。Word、PowerPoint 也可以按 `Ctrl+Z`，**Excel 不行**。AI 修改後不會自動存檔 |
 
 服務沒有登入機制，請勿把 `HOST` 改成對外開放的位址。
 
@@ -145,7 +153,7 @@ Mac 上的 Office 功能都透過側邊欄執行，需要 Microsoft 365，並先
 ```powershell
 uv run python tray.py                                  # 從原始碼執行
 uv sync --extra dev
-uv run pytest tests/test_unit.py tests/test_scope.py   # 不需要 Office
+uv run pytest --ignore tests/test_office_com_live.py    # 不需要 Office
 uv run pytest tests/test_office_com_live.py            # 會開啟真正的 Office
 powershell -ExecutionPolicy Bypass -File .\build_exe.ps1   # 在本機打包 exe 到 dist\
 ```

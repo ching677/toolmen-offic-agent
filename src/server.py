@@ -15,6 +15,7 @@ from openai import AsyncOpenAI
 from pydantic import BaseModel
 from starlette.routing import Route
 
+from . import backup
 from .agent import is_running, request_stop, run_agent_turn
 from .config import (
     SCREENSHOTS_DIR,
@@ -135,6 +136,10 @@ class SessionCreateRequest(BaseModel):
 class SessionMoveRequest(BaseModel):
     host: str
     document_url: str = ""
+
+
+class RestoreRequest(BaseModel):
+    backup_id: str
 
 
 class SkillSaveRequest(BaseModel):
@@ -285,15 +290,44 @@ async def api_delete_session(session_id: str) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if not ok:
         raise HTTPException(status_code=404, detail="Session not found")
+    backup.delete_all(session_id)
     return {"deleted": True}
 
 
 @app.post("/api/sessions/{session_id}/clear")
 async def api_clear_session(session_id: str) -> dict[str, Any]:
+    if is_running(session_id):  # its next save would bring the messages back
+        raise HTTPException(status_code=409, detail="這個對話還在執行，請等它完成")
     try:
-        return clear_session(session_id)
+        session = clear_session(session_id)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    backup.delete_all(session_id)
+    return session
+
+
+@app.post("/api/sessions/{session_id}/restore")
+async def api_restore(session_id: str, body: RestoreRequest) -> dict[str, Any]:
+    """Return the chat's file to how it was before one of the AI's replies, or undo such a restore."""
+    try:
+        session = get_session(session_id)
+    except (FileNotFoundError, ValueError) as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    if is_running(session_id):
+        raise HTTPException(status_code=409, detail="這個對話還在執行，請等它完成")
+    copies = [m.get("backup") for m in session["messages"]] + [session.get("undo_restore")]
+    copy = next((c for c in copies if c and c["id"] == body.backup_id), None)
+    if copy is None or not session.get("host") or not session.get("doc"):
+        raise HTTPException(status_code=404, detail="找不到這份備份")
+    try:
+        result = await asyncio.to_thread(backup.restore, session_id, session["host"], session["doc"], copy)
+    except Exception as exc:
+        raise HTTPException(status_code=409, detail=f"無法復原：{exc}") from exc
+    if result["in_place"]:
+        backup.mark_restored(session, body.backup_id, result["before"])
+        backup.forget_missing(session)
+        save_session(session)
+    return {**result, "session": session}
 
 
 @app.post("/api/sessions/{session_id}/move")
@@ -327,6 +361,8 @@ async def api_chat(body: ChatRequest) -> StreamingResponse:
             session = get_session(body.session_id)
         except FileNotFoundError:
             pass
+    if session is not None and is_running(session["id"]):
+        raise HTTPException(status_code=409, detail="這個對話還在執行，請等它完成")
     if session is None or (body.host and session.get("host") != body.host):
         session = create_session(host=body.host, doc=doc)
     elif body.host and doc and not same_document(session.get("doc"), doc):

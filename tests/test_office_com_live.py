@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 from PIL import Image
 
 from src.com_worker import run_com
@@ -391,3 +392,85 @@ def test_chat_edits_its_own_file_not_the_active_one():
         assert "only here" not in run_com(lambda: other.Content.Text)
     finally:
         run_com(lambda: (mine.Close(0), other.Close(0), app.Quit(0) if launched else None))
+
+
+@pytest.mark.parametrize("host", ["word", "powerpoint", "excel"])
+def test_backup_and_restore(host, tmp_path, monkeypatch):
+    from src import backup, config
+
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path / "data")
+    path = str(tmp_path / f"報告 1{backup._EXT[host]}")
+    prog_id = {"word": "Word", "powerpoint": "PowerPoint", "excel": "Excel"}[host] + ".Application"
+
+    def _create():
+        app, launched = get_or_launch_app(prog_id)
+        if host == "word":
+            app.Documents.Add().SaveAs2(path)
+        elif host == "powerpoint":
+            pres = app.Presentations.Add()
+            pres.Slides.Add(1, 1)
+            pres.SaveAs(path)
+        else:
+            app.Workbooks.Add().SaveAs(path)
+        return launched
+
+    def _text(identity, new=None):
+        def run():
+            _, d = backup._FIND[host](identity)
+            if host == "word":
+                if new is not None:
+                    d.Content.Text = new
+                return str(d.Content.Text).strip()
+            if host == "powerpoint":
+                rng = d.Slides(1).Shapes(1).TextFrame.TextRange
+                if new is not None:
+                    rng.Text = new
+                return str(rng.Text)
+            if new is not None:
+                d.Worksheets(1).Range("A1").Value = new
+            return str(d.Worksheets(1).Range("A1").Value)
+
+        return run_com(run)
+
+    launched = run_com(_create)
+    opened = [path]
+    doc = {"name": path.rsplit("\\", 1)[-1], "path": path}
+    try:
+        _text(path, "使用者還沒存檔的內容")
+        copy = backup.snapshot("chat", host, doc)
+        assert not run_com(lambda: backup._FIND[host](path)[1].Saved)  # still the user's unsaved file
+        _text(path, "AI 改壞了")
+        run_com(lambda: backup._FIND[host](path)[1].Save())
+        _text(path, "AI 改壞了又改")
+
+        done = backup.restore("chat", host, doc, copy)
+        assert done["in_place"] and _text(path) == "使用者還沒存檔的內容"
+        assert backup.restore("chat", host, doc, done["before"])["in_place"] and _text(path) == "AI 改壞了又改"
+
+        # The chat moved to another file: that file must not be overwritten.
+        other = {"name": "別的檔案", "path": "C:\\elsewhere\\x"}
+        moved = backup.restore("chat", host, doc, {**copy, **other})
+        new = moved["name"]
+        opened += [new]
+        assert not moved["in_place"] and _text(new) == "使用者還沒存檔的內容" and _text(path) == "AI 改壞了又改"
+
+        # A file that was never saved opens as a new window too.
+        unsaved = {"name": new, "path": ""}
+        again = backup.restore("chat", host, unsaved, backup.snapshot("chat", host, unsaved))
+        opened += [again["name"]]
+        assert not again["in_place"] and _text(again["name"]) == "使用者還沒存檔的內容"
+    finally:
+
+        def _close():
+            app = backup._app(host)  # looked up here: a reference kept elsewhere stops Office from quitting
+            items = {"word": "Documents", "powerpoint": "Presentations", "excel": "Workbooks"}[host]
+            # If this test started the app, everything in it is ours.
+            count = getattr(app, items).Count
+            docs = [getattr(app, items)(i + 1) for i in range(count)] if launched else [backup._FIND[host](n)[1] for n in opened]
+            for d in docs:
+                d.Saved = True
+                d.Close()
+            if launched:
+                app.Quit()
+
+        run_com(_close)
