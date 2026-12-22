@@ -8,7 +8,7 @@ from mcp.server.lowlevel import Server
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 
 from .config import load_config
-from .tool_registry import TOOL_SCHEMAS, execute_tool_async
+from .tool_registry import available_tools, execute_tool_async
 
 
 async def _on_list_tools(
@@ -21,7 +21,7 @@ async def _on_list_tools(
             description=s["function"].get("description", ""),
             input_schema=s["function"].get("parameters", {"type": "object", "properties": {}}),
         )
-        for s in TOOL_SCHEMAS
+        for s in available_tools(load_config())
     ]
     return types.ListToolsResult(tools=tools)
 

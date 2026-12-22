@@ -474,3 +474,52 @@ def test_backup_and_restore(host, tmp_path, monkeypatch):
                 app.Quit()
 
         run_com(_close)
+
+
+def test_certificate_border_and_ooxml_fragment():
+    """In a document that was never saved, where a user's chat failed at both."""
+
+    def _new():
+        app, launched = get_or_launch_app("Word.Application")
+        return app.Documents.Add().Name, launched
+
+    name, launched = run_com(_new)
+    try:
+        word.word_write_paragraphs(operations=[{"op": "append", "text": "獎狀"}], doc_name=name)
+        done = word.word_page_border(style="double", color="#B8860B", width_pt=6, doc_name=name)
+        assert done["color"] == "#B8860B" and done["sections"] == [0]
+
+        def _border():
+            b = word._get_word_and_doc(name)[1].Sections(1).Borders(-1)
+            return b.LineStyle, b.LineWidth / 8, b.Color
+
+        assert run_com(_border) == (7, done["width_pt"], 0x0B86B8)
+        shot = word.word_screenshot(doc_name=name, dpi=60)["images"][0]["path"]
+        with Image.open(shot) as img:
+            left = [img.convert("RGB").getpixel((x, img.height // 2)) for x in range(img.width // 8)]
+        Path(shot).unlink()
+        assert any(r > b + 60 for r, _, b in left)  # gold at the page edge
+
+        fragment = '<w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:t>插入的段落</w:t></w:r></w:p>'
+        for mode in ("before", "after"):
+            word.word_insert_ooxml(ooxml=fragment, target_paragraph=0, mode=mode, doc_name=name)
+        paras = word.word_get_document_text(doc_name=name)["paragraphs"]
+        assert [p["text"] for p in paras] == ["插入的段落", "插入的段落", "獎狀"]
+        word.word_insert_ooxml(ooxml=fragment, mode="after", doc_name=name)  # end of the document
+        paras = word.word_get_document_text(doc_name=name)["paragraphs"]
+        assert [p["text"] for p in paras[2:]] == ["獎狀", "插入的段落"]
+        assert paras[2]["alignment"] != "center" and paras[3]["alignment"] == "center"
+
+        for style in word._PAGE_BORDER_STYLES:  # every style must accept some width; "none" is checked below
+            word.word_page_border(style=style, width_pt=6, doc_name=name)
+        word.word_page_border(style="none", doc_name=name)
+        assert run_com(_border)[0] == 0
+    finally:
+
+        def _close():
+            app, doc = word._get_word_and_doc(name)
+            doc.Close(0)
+            if launched:
+                app.Quit(0)
+
+        run_com(_close)

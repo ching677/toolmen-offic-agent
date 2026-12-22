@@ -239,7 +239,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     ),
     _fn(
         "word_insert_ooxml",
-        "Insert raw WordOpenXML at a target paragraph or whole document.",
+        "Insert WordOpenXML at a target paragraph or whole document. Accepts body content such as <w:p> or <w:tbl>, or a full package.",
         {
             "ooxml": {"type": "string"},
             "target_paragraph": {"type": "integer"},
@@ -312,6 +312,22 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
             "margin_bottom_cm": {"type": "number"},
             "margin_left_cm": {"type": "number"},
             "margin_right_cm": {"type": "number"},
+            "doc_name": {"type": "string"},
+        },
+    ),
+    _fn(
+        "word_page_border",
+        "Draw a border around every page (certificates, awards, covers), or remove it with style 'none'.",
+        {
+            "style": {
+                "type": "string",
+                "enum": ["none", "single", "double", "triple", "thick_thin", "thin_thick", "thin_thick_thin", "dashed", "dotted", "wavy"],
+                "default": "single",
+            },
+            "color": {"type": "string", "description": "Hex color, e.g. #B8860B for gold"},
+            "width_pt": {"type": "number", "description": "0.25 to 6", "default": 1.5},
+            "distance_pt": {"type": "number", "description": "Distance from the page edge, 0 to 31", "default": 24},
+            "section_index": {"type": "integer", "description": "Omit for the whole document"},
             "doc_name": {"type": "string"},
         },
     ),
@@ -801,6 +817,7 @@ def _build_handlers(cfg: AppConfig) -> dict[str, Callable[..., dict[str, Any]]]:
         "word_insert_image": word.word_insert_image,
         "word_header_footer": word.word_header_footer,
         "word_page_setup": word.word_page_setup,
+        "word_page_border": word.word_page_border,
         "word_table_merge": word.word_table_merge,
         "word_format_runs": word.word_format_runs,
         "word_update_toc": word.word_update_toc,
@@ -838,6 +855,11 @@ def _build_handlers(cfg: AppConfig) -> dict[str, Callable[..., dict[str, Any]]]:
 
 def get_handler_names() -> list[str]:
     return list(_build_handlers(load_config()).keys())
+
+
+def available_tools(cfg: AppConfig) -> list[dict[str, Any]]:
+    """Tools to offer a model. Offering a disabled one only makes it try, fail and ask the user to enable it."""
+    return [s for s in TOOL_SCHEMAS if cfg.allow_raw_com_exec or s["function"]["name"] != "office_exec_com"]
 
 
 def tool_error(message: str) -> dict[str, Any]:
@@ -932,6 +954,8 @@ async def execute_tool_async(
                 "is_error": True,
             }
         try:
+            if name == "word_insert_ooxml":
+                arguments = {**arguments, "ooxml": word.wrap_ooxml(arguments.get("ooxml", ""))}
             res = await office_js_bridge.invoke(host, name, arguments or {}, document=document)
             return _wrap_tool_result(res)
         except Exception as exc:

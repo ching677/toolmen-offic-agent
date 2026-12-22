@@ -7,6 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from src import agent, server, storage
+from src.config import AppConfig
 from src.office_js_bridge import OfficeJsBridge
 from src.scope import bind_tool_call, match_document, tools_for_host
 
@@ -40,7 +41,10 @@ def test_bind_tool_call():
 
 
 def test_cross_app_tools_are_read_only():
-    names = {t["function"]["name"] for t in tools_for_host("powerpoint")}
+    names = {t["function"]["name"] for t in tools_for_host("powerpoint", AppConfig())}
+    assert "office_exec_com" not in names  # not offered while it is disabled
+    enabled = tools_for_host("powerpoint", AppConfig(allow_raw_com_exec=True))
+    assert "office_exec_com" in {t["function"]["name"] for t in enabled}
     assert {"ppt_add_element", "word_get_document_text", "read_pdf"} <= names
     assert not names & {"word_write_paragraphs", "word_manage_styles", "excel_set_cell_range", "word_open_or_new"}
 

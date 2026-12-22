@@ -411,3 +411,33 @@ def test_saving_one_setting_keeps_env_values(tmp_path, monkeypatch):
     config.save_config({"litellm_api_key": "typed"})
     cfg = config.load_config()
     assert (cfg.litellm_api_key, cfg.use_https) == ("typed", "false")
+
+
+def test_mcp_offers_raw_com_only_when_enabled(monkeypatch):
+    from src import mcp_mount
+
+    for allowed in (False, True):
+        monkeypatch.setattr(mcp_mount, "load_config", lambda: AppConfig(allow_raw_com_exec=allowed))
+        with TestClient(app, base_url="http://127.0.0.1:8765") as client:
+            res = client.post(
+                "/mcp",
+                headers={"Accept": "application/json, text/event-stream"},
+                json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
+            )
+        names = {t["name"] for t in res.json()["result"]["tools"]}
+        assert ("office_exec_com" in names) is allowed and "word_page_border" in names
+
+
+def test_wrap_ooxml():
+    from xml.etree import ElementTree
+
+    from src.office.word import wrap_ooxml
+
+    para = "<w:p><w:r><w:t>獎狀</w:t></w:r></w:p>"
+    ns = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+    whole = f"<w:document {ns}><w:body>{para}</w:body></w:document>"
+    for xml in (para, para * 2, f"<w:body>{para}</w:body>", '<?xml version="1.0"?>\n' + whole, para.replace("<w:p>", f"<w:p {ns}>")):
+        wrapped = wrap_ooxml(xml)
+        ElementTree.fromstring(wrapped)
+        assert wrapped.count("<w:body>") == 1 and "獎狀" in wrapped
+        assert wrap_ooxml(wrapped) == wrapped

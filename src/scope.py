@@ -12,7 +12,7 @@ from .config import AppConfig
 from .driver import effective_driver
 from .office.common import get_active_app
 from .office_js_bridge import host_for_tool
-from .tool_registry import TOOL_SCHEMAS
+from .tool_registry import available_tools
 
 HOST_LABELS = {"word": "Word", "powerpoint": "PowerPoint", "excel": "Excel"}
 _COM = {
@@ -99,12 +99,13 @@ async def resolve_document(cfg: AppConfig, host: str, url: str) -> dict[str, str
     return {"name": name, "path": url} if url else None
 
 
-def tools_for_host(host: str | None) -> list[dict[str, Any]]:
+def tools_for_host(host: str | None, cfg: AppConfig) -> list[dict[str, Any]]:
+    tools = available_tools(cfg)
     if not host:
-        return TOOL_SCHEMAS
+        return tools
     return [
         s
-        for s in TOOL_SCHEMAS
+        for s in tools
         if host_for_tool(s["function"]["name"]) in (None, host)
         or s["function"]["name"] in CROSS_APP_READS
     ]

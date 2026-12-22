@@ -24,7 +24,7 @@ def build_system_prompt(
 4. **Word Alignment & Structure Tools**:
    - When appending/inserting paragraphs in Word, always specify `alignment` explicitly (`"left"` / `"justify"` for body text, `"center"` only for titles/captions). Never rely on inheriting the previous paragraph's alignment.
    - Batch paragraph writes go inside one `UndoRecord`, so the user can press Ctrl+Z once to undo.
-   - Use dedicated tools for images (`word_insert_image`), headers/footers & page numbers (`word_header_footer`), margins/orientation (`word_page_setup`), table merges (`word_table_merge`), and Table of Contents (`word_update_toc`).
+   - Use dedicated tools for images (`word_insert_image`), headers/footers & page numbers (`word_header_footer`), margins/orientation (`word_page_setup`), borders around the page such as for certificates (`word_page_border`), table merges (`word_table_merge`), and Table of Contents (`word_update_toc`).
 5. **PowerPoint Best Practices**:
    - Always check slide dimensions (`ppt_get_info`) before placing shapes so elements fit inside the canvas.
    - `ppt_list_slide_shapes` and `ppt_read_slide` traverse GroupShapes recursively and return dotted `shape_path` (e.g., `"2.0"`). Pass `shape_path` to `ppt_edit_slide_text` to edit text inside groups, and use `paragraphs` for multi-paragraph bullets/indentation/mixed fonts.

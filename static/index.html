@@ -359,7 +359,7 @@
         </div>
         <div class="switch-row">
           <input type="checkbox" id="cfgAllowRawCom" />
-          <label for="cfgAllowRawCom" style="margin:0;font-size:12px;">啟用 <code>office_exec_com</code>（允許模型執行任意 Python COM 程式碼）</label>
+          <label for="cfgAllowRawCom" style="margin:0;font-size:12px;">啟用 <code>office_exec_com</code>（允許模型執行任意 Python COM 程式碼）。勾選後立即儲存，下一則訊息生效</label>
         </div>
         <div class="warn-box">注意：<code>office_exec_com</code> 預設關閉。只有當內建 Word/PPT/Excel 工具不足且你信任目前模型時才開啟。</div>
         <div style="margin-top:12px;">
@@ -1148,7 +1148,6 @@
       use_https: $("cfgUseHttps").value,
       web_search_provider: $("cfgSearchProvider").value,
       web_search_api_key: $("cfgSearchKey").value.trim(),
-      allow_raw_com_exec: $("cfgAllowRawCom").checked,
     };
     state.config = await api("/api/config", {
       method: "POST",
@@ -1249,6 +1248,23 @@
   $("btnUploadFiles").onclick = () => $("filesUploadInput").click();
   $("filesUploadInput").onchange = (e) => { uploadFiles(e.target.files); e.target.value = ""; };
   $("btnRefreshFiles").onclick = loadFiles;
+  // Saved at once: people ticked it, skipped the save button, and the model still found it disabled.
+  $("cfgAllowRawCom").onchange = async (e) => {
+    const box = e.target, on = box.checked;
+    box.disabled = true;
+    try {
+      state.config = await api("/api/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ allow_raw_com_exec: on }),
+      });
+      toast(on ? "已啟用，下一則訊息生效" : "已關閉");
+    } catch (err) {
+      box.checked = !on;
+      toast(`沒有儲存：${err.message}`, true);
+    }
+    box.disabled = false;
+  };
   $("btnSaveConfig").onclick = () => saveConfigFromUI().catch((e) => toast(e.message, true));
   $("btnCopyMcp").onclick = async () => {
     const snippet = JSON.stringify({

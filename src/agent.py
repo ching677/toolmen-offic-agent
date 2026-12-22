@@ -106,7 +106,7 @@ async def run_agent_turn(
         yield _sse("error", {"message": "Please configure LiteLLM Base URL and Chat Model in Settings."})
         return
 
-    tools = tools_for_host(host)
+    tools = tools_for_host(host, cfg)
     stop_event = asyncio.Event()
     _ACTIVE_STOPS[session_id] = stop_event
     # Saved after every step, so whatever cuts the turn short, the next one knows what was done.

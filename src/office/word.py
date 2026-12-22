@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import os
+import re
 import tempfile
 from pathlib import Path
 from typing import Any
 
 from ..com_worker import run_com
 from ..config import safe_resolve_path
-from .common import bgr_to_hex, get_active_app, get_or_launch_app, hex_to_bgr, render_pdf_pages_to_pngs
+from .common import bgr_to_hex, get_active_app, get_or_launch_app, hex_to_bgr, pywintypes, render_pdf_pages_to_pngs
 
 # Word COM explicit integer constants (never rely on win32com.client.constants)
 WD_ALIGN = {
@@ -803,6 +804,46 @@ def _word_get_ooxml_sync(
     }
 
 
+_NAMESPACES = " ".join(
+    f'xmlns:{prefix}="{uri}"'
+    for prefix, uri in {
+        "w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
+        "r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+        "m": "http://schemas.openxmlformats.org/officeDocument/2006/math",
+        "mc": "http://schemas.openxmlformats.org/markup-compatibility/2006",
+        "wp": "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing",
+        "a": "http://schemas.openxmlformats.org/drawingml/2006/main",
+        "pic": "http://schemas.openxmlformats.org/drawingml/2006/picture",
+        "wps": "http://schemas.microsoft.com/office/word/2010/wordprocessingShape",
+        "w14": "http://schemas.microsoft.com/office/word/2010/wordml",
+        "v": "urn:schemas-microsoft-com:vml",
+        "o": "urn:schemas-microsoft-com:office:office",
+    }.items()
+)
+_PACKAGE = (
+    '<pkg:package xmlns:pkg="http://schemas.microsoft.com/office/2006/xmlPackage">'
+    '<pkg:part pkg:name="/_rels/.rels" pkg:contentType="application/vnd.openxmlformats-package.relationships+xml">'
+    '<pkg:xmlData><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+    '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument"'
+    ' Target="word/document.xml"/></Relationships></pkg:xmlData></pkg:part>'
+    '<pkg:part pkg:name="/word/document.xml"'
+    ' pkg:contentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml">'
+    "<pkg:xmlData>{}</pkg:xmlData></pkg:part></pkg:package>"
+)
+
+
+def wrap_ooxml(xml: str) -> str:
+    """Word only accepts a whole package. Models usually send a few paragraphs, so add the rest."""
+    xml = re.sub(r"^\s*<\?xml[^>]*\?>", "", xml.strip()).strip()
+    if "<pkg:package" in xml or "<w:wordDocument" in xml:
+        return xml
+    if not xml.startswith("<w:document"):
+        if not xml.startswith("<w:body"):
+            xml = f"<w:body>{xml}</w:body>"
+        xml = f"<w:document {_NAMESPACES}>{xml}</w:document>"
+    return _PACKAGE.format(xml)
+
+
 def _word_insert_ooxml_sync(
     ooxml: str,
     target_paragraph: int | None = None,
@@ -820,10 +861,14 @@ def _word_insert_ooxml_sync(
         if m == "before":
             rng.Collapse(WD_COLLAPSE_START)
         elif m == "after":
+            if rng.End >= doc.Content.End and _clean_word_text(str(doc.Paragraphs.Last.Range.Text or "")):
+                # At the very end Word would join the new text to the last paragraph and restyle it.
+                doc.Content.InsertParagraphAfter()
+                rng = doc.Content.Duplicate
             rng.Collapse(WD_COLLAPSE_END)
         elif m != "replace":
             raise ValueError("mode must be replace, before, or after")
-        rng.InsertXML(ooxml)
+        rng.InsertXML(wrap_ooxml(ooxml))
         return {"inserted": True, "mode": m, "paragraph_count": int(doc.Paragraphs.Count)}
     finally:
         _end_undo(undo)
@@ -1048,6 +1093,68 @@ def _word_page_setup_sync(
         _end_undo(undo)
 
 
+_PAGE_BORDER_STYLES = {
+    "none": 0,
+    "single": 1,
+    "dotted": 2,
+    "dashed": 4,
+    "double": 7,
+    "triple": 8,
+    "thin_thick": 12,
+    "thick_thin": 13,
+    "thin_thick_thin": 14,
+    "wavy": 18,
+}
+_LINE_WIDTHS = (2, 4, 6, 8, 12, 18, 24, 36, 48)  # eighths of a point
+
+
+def _word_page_border_sync(
+    style: str = "single",
+    color: str = "#000000",
+    width_pt: float = 1.5,
+    distance_pt: float = 24,
+    section_index: int | None = None,
+    doc_name: str | None = None,
+) -> dict[str, Any]:
+    app, doc = _get_word_and_doc(doc_name)
+    key = style.strip().lower()
+    if key not in _PAGE_BORDER_STYLES:
+        raise ValueError(f"style must be one of {', '.join(_PAGE_BORDER_STYLES)}")
+    line, bgr = _PAGE_BORDER_STYLES[key], hex_to_bgr(color)
+    # Each style allows only some widths, so take the closest one Word accepts.
+    widths = sorted(_LINE_WIDTHS, key=lambda w: abs(w - float(width_pt) * 8))
+    distance = max(0, min(31, round(float(distance_pt))))
+    numbers = [int(section_index) + 1] if section_index is not None else range(1, doc.Sections.Count + 1)
+    undo = _begin_undo(app, "Page Border")
+    try:
+        used = 0
+        for n in numbers:
+            borders = doc.Sections(n).Borders
+            for side in WD_BORDER_IDS[:4]:
+                border = borders(side)
+                border.LineStyle = line
+                if not line:
+                    continue
+                for used in widths:
+                    try:
+                        border.LineWidth = used
+                        break
+                    except pywintypes.com_error:
+                        continue
+                border.Color = bgr
+            if line:
+                borders.DistanceFrom = 1  # measured from the page edge
+                for side in ("Top", "Bottom", "Left", "Right"):
+                    setattr(borders, f"DistanceFrom{side}", distance)
+        return {
+            "style": key,
+            "sections": [n - 1 for n in numbers],
+            **({"width_pt": used / 8, "color": bgr_to_hex(bgr), "distance_pt": distance} if line else {}),
+        }
+    finally:
+        _end_undo(undo)
+
+
 def _word_table_merge_sync(
     table_index: int,
     start_row: int,
@@ -1258,6 +1365,10 @@ def word_header_footer(**kwargs: Any) -> dict[str, Any]:
 
 def word_page_setup(**kwargs: Any) -> dict[str, Any]:
     return run_com(_word_page_setup_sync, **kwargs)
+
+
+def word_page_border(**kwargs: Any) -> dict[str, Any]:
+    return run_com(_word_page_border_sync, **kwargs)
 
 
 def word_table_merge(**kwargs: Any) -> dict[str, Any]:
