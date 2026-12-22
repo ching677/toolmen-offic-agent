@@ -75,6 +75,10 @@ class AppConfig:
     thinking_effort: str = "none"
     allow_raw_com_exec: bool = False
     permission_mode: str = "auto"
+    cross_app_edit: bool = False
+    speech_model: str = ""
+    speech_base_url: str = ""
+    speech_api_key: str = ""
     instructions_word: str = ""
     instructions_powerpoint: str = ""
     instructions_excel: str = ""
@@ -134,6 +138,10 @@ _ENV_MAP = {
     "thinking_effort": "THINKING_EFFORT",
     "allow_raw_com_exec": "ALLOW_RAW_COM_EXEC",
     "permission_mode": "PERMISSION_MODE",
+    "cross_app_edit": "CROSS_APP_EDIT",
+    "speech_model": "SPEECH_MODEL",
+    "speech_base_url": "SPEECH_BASE_URL",
+    "speech_api_key": "SPEECH_API_KEY",
     "driver_mode": "DRIVER_MODE",
     "use_https": "USE_HTTPS",
     "ssl_certfile": "SSL_CERTFILE",
@@ -186,7 +194,7 @@ def _set_typed(cfg: AppConfig, key: str, value: Any) -> None:
         u = str(value).strip().lower()
         if u in ("auto", "true", "false"):
             cfg.use_https = u
-    elif key in ("allow_raw_com_exec", "follow_mode"):
+    elif key in ("allow_raw_com_exec", "follow_mode", "cross_app_edit"):
         setattr(cfg, key, _parse_bool(value, getattr(cfg, key)))
     elif key == "permission_mode":
         m = str(value).strip().lower()

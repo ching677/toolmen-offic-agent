@@ -20,11 +20,22 @@ Claude 和 ChatGPT 已經有官方的 Office 增益集，有帳號和額度時�
 
 | 項目 | 可以做什麼 | 指令範例 |
 | --- | --- | --- |
-| **Word** | 寫作與改寫、中英文分開設定字型、樣式、表格、插入圖片、頁首頁尾與頁碼、頁面框線、目錄、尋找取代、註解、追蹤修訂 | 「開啟追蹤修訂，把第二段改得更正式」 |
-| **PowerPoint** | 新增與編輯投影片、文字、圖形、表格、圖片、圖表、母片、備忘稿，檢查文字超出或重疊 | 「把這份 Word 的重點做成 5 頁投影片」 |
-| **Excel** | 讀寫資料與公式、格式、圖表、樞紐分析表、條件式格式、下拉選單、匯入 CSV | 「依月份加總銷售額，並畫成長條圖」 |
+| **Word** | 寫作與改寫、中英文分開設定字型、樣式、表格、圖片、頁首頁尾、頁面框線、目錄、尋找取代、逐條處理註解與修訂、註腳、書籤、圖表編號與交互參照、檢查編號和格式 | 「照每一條註解修改，改完回覆說明」 |
+| **PowerPoint** | 照範本的版面和配色新增投影片、同時製作多張、流程圖與組織圖、圖形、表格、圖片、圖表、母片、備忘稿，檢查文字超出或重疊 | 「把這份 Word 的重點做成 5 頁投影片」 |
+| **Excel** | 讀寫資料與公式、排序、篩選、移除重複、追蹤公式來源、找出錯誤原因、圖表、樞紐分析表、條件式格式、下拉選單、匯入 CSV | 「總計為什麼是 #REF!？找出原因並修正」 |
 | **PDF** | 讀取文字，掃描檔或亂碼自動改用 OCR | 「讀這份 PDF，整理成摘要寫進 Word」 |
-| **其他** | 網路搜尋、讀取網頁、自訂 AI 規則（Skills）、截圖檢查排版 | 「查一下最新資料，補進第三段」 |
+| **其他** | 網路搜尋、讀取網頁、連接 Notion 等服務、語音輸入、自訂 AI 規則（Skills）、截圖檢查排版 | 「查一下最新資料，補進第三段」 |
+
+### 側邊欄怎麼用
+
+- **修改前詢問**：輸入框下方可以切換「修改前詢問」或「自動修改」。刪除投影片或工作表、大量覆蓋儲存格、處理修訂等危險操作，兩種模式都會先問你。
+- **跳到位置**：AI 提到「第 13 段」、「B5」時，點一下就會跳過去。
+- **修訂清單**（Word）：列出所有追蹤修訂，可以逐一或全部接受、拒絕。
+- **技能**：輸入 `/` 選擇技能。
+- **固定指示**：在 Settings 分別寫給 Word、PowerPoint、Excel 的規則，每次對話都會照做。
+- **自動開啟**：在 Settings 勾選後，打開這個檔案時會自動開啟側邊欄。
+- **跨程式編輯**：預設關閉，側邊欄只會修改所屬的檔案。在 Settings 開啟後，可以在 Word 對話裡修改 Excel、PowerPoint 的檔案，第一次改到別的檔案時會先問你。
+- **語音輸入**：填入語音模型（相容 OpenAI `/audio/transcriptions`）後按 🎤；沒有模型時，可以按 `Win+H` 用 Windows 內建的語音輸入。
 
 ### 對話記憶
 
@@ -84,7 +95,16 @@ Claude 和 ChatGPT 已經有官方的 Office 增益集，有帳號和額度時�
 
 要讓 AI 讀 PDF 或圖片時，把檔案拖進側邊欄，或按 📎 上傳。
 
-側邊欄只會修改所屬的軟體，其他軟體的檔案只能讀取。
+#### 連接 Notion、Google Drive 等服務
+
+在 **Settings → 連接器** 貼上服務的 MCP 網址或設定 JSON，需要登入時會打開瀏覽器。AI 每次使用前都會先問你。
+
+- **Notion**：貼上 `https://mcp.notion.com/mcp`。
+- **Google Drive**：要先在 Google Cloud [建立 OAuth 用戶端](https://developers.google.com/workspace/drive/api/guides/configure-mcp-server?hl=zh-tw)，再貼上：
+
+  ```json
+  {"mcpServers": {"Google Drive": {"url": "https://drivemcp.googleapis.com/mcp/v1", "oauth": {"clientId": "你的 ID", "clientSecret": "你的密鑰"}}}}
+  ```
 
 ### 2. MCP
 
@@ -123,6 +143,7 @@ claude mcp add --scope user --transport http toolmen-offic-agent https://localho
 | --- | --- |
 | 無法啟動，顯示 port 被使用 | 程式可能已經在執行，先看系統匣有沒有圖示 |
 | 側邊欄空白或打不開 | 確認程式開著且為 HTTPS 模式。憑證約 30 天到期，重新執行 `npx office-addin-dev-certs install` 後重啟程式 |
+| 勾選「自動開啟側邊欄」沒有作用 | 從 v0.6.0 之前的版本更新時，要再選一次 **安裝 Office 側邊欄**；勾選後檔案要存檔 |
 | 增益集清單找不到側邊欄 | 再選一次 **安裝 Office 側邊欄**，然後關閉所有 Office 視窗再重開 |
 | AI 抓不到開著的檔案 | 關閉 Office 裡的對話框、離開儲存格編輯狀態；程式和 Office 不要一個用系統管理員身分、一個不用 |
 | AI 說 raw COM execution 沒有開啟 | 到 **Settings → Web Search 與進階安全** 勾選 `office_exec_com`，下一則訊息就會生效。開啟後 AI 可以在電腦上執行任意程式碼，請只在信任模型時使用，用完關閉 |
@@ -154,7 +175,7 @@ Mac 上的 Office 功能都透過側邊欄執行，需要 Microsoft 365，並先
 ```powershell
 uv run python tray.py                                  # 從原始碼執行
 uv sync --extra dev
-uv run pytest --ignore tests/test_office_com_live.py    # 不需要 Office
-uv run pytest tests/test_office_com_live.py            # 會開啟真正的 Office
+uv run pytest --ignore-glob "tests/test_office_com_*"   # 不需要 Office
+uv run pytest tests -k office_com                      # 會開啟真正的 Office
 powershell -ExecutionPolicy Bypass -File .\build_exe.ps1   # 在本機打包 exe 到 dist\
 ```

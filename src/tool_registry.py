@@ -849,7 +849,10 @@ def get_handler_names() -> list[str]:
 
 def available_tools(cfg: AppConfig) -> list[dict[str, Any]]:
     """Tools to offer a model. Offering a disabled one only makes it try, fail and ask the user to enable it."""
-    return [s for s in TOOL_SCHEMAS if cfg.allow_raw_com_exec or s["function"]["name"] != "office_exec_com"]
+    hidden = set() if cfg.allow_raw_com_exec else {"office_exec_com"}
+    if effective_driver(cfg) == "officejs":  # these are written for Windows COM only
+        hidden |= {s["function"]["name"] for m in FEATURES for s in m.SCHEMAS}
+    return [s for s in TOOL_SCHEMAS if s["function"]["name"] not in hidden]
 
 
 def tool_error(message: str) -> dict[str, Any]:

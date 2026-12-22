@@ -65,6 +65,11 @@ def test_risky_changes_ask_in_auto_mode(run):  # noqa: F811
     assert during.asked[0]["risk"] and run.executed == []
 
 
+def test_only_large_overwrites_are_risky():
+    ask = lambda n, **k: permissions.risk("excel_set_cell_range", {"values": [[1] * 10] * n, **k})  # noqa: E731
+    assert not ask(1, allow_overwrite=True) and "50" in ask(5, allow_overwrite=True) and not ask(9)
+
+
 def test_reading_never_asks(run):  # noqa: F811
     session = chat()
     during = answer(session, "deny")
@@ -133,3 +138,69 @@ def test_standing_instructions_reach_only_their_own_app(run):  # noqa: F811
     cfg = AppConfig(chat_model="m", instructions_word="內文用標楷體", instructions_excel="金額加千分位")
     run(chat(), "hi", text("ok"), cfg=cfg)
     assert "內文用標楷體" in sent(run.requests[0]) and "金額加千分位" not in sent(run.requests[0])
+
+
+CROSS = AppConfig(chat_model="m", cross_app_edit=True)
+EXCEL_EDIT = json.dumps({"sheet": 0, "start_cell": "A1", "values": [[1]], "workbook_name": "b.xlsx"})
+
+
+def test_another_apps_file_needs_the_switch_a_name_and_a_yes(run, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(permissions.connectors, "load", dict)
+    off = {t["function"]["name"] for t in agent.tools_for_host("word", AppConfig())}
+    on = {t["function"]["name"] for t in agent.tools_for_host("word", CROSS)}
+    assert "excel_set_cell_range" not in off and {"excel_set_cell_range", "ppt_add_slides"} <= on
+    session = chat()
+    during = answer(session, "always")
+    edit = call("excel_set_cell_range", EXCEL_EDIT)
+    run(session, "改", edit, text("no"), during=during)
+    assert run.executed == [] and "cannot change Excel" in sent(run.requests[-1])
+    run(session, "改", call("excel_set_cell_range", "{}"), edit, edit, text("ok"), cfg=CROSS, during=during)
+    assert run.executed == ["excel_set_cell_range"] * 2 and len(during.asked) == 1
+    assert "b.xlsx" in during.asked[0]["title"] and "b.xlsx" in during.asked[0]["always"]
+    reply = session["messages"][-1]
+    assert [(c["host"], c["name"]) for c in reply["other_backups"]] == [("excel", "b.xlsx")] and "backup" not in reply
+    assert "workbook_name" in run.requests[-3]["messages"][0]["content"]
+
+
+def test_connector_calls_ask_even_in_auto_mode(run, monkeypatch):  # noqa: F811
+    item = {"name": "筆記", "enabled": True, "error": "", "spec": {}, "tools": [{"name": "add", "description": "", "parameters": {}}]}
+    monkeypatch.setattr(permissions.connectors, "load", lambda: {"notes": item})
+    used = []
+
+    async def use(name, args):
+        used.append(args)
+        return {"text": "done", "images": [], "is_error": False}
+
+    monkeypatch.setattr(permissions.connectors, "call", use)
+    session, use_it = chat(), call("mcp__notes__add", '{"title": "x"}')
+    during = answer(session, "deny")
+    run(session, "記下來", use_it, text("ok"), during=during)
+    assert used == [] and "筆記" in during.asked[0]["title"] and during.asked[0]["lines"] == ["title：x"]
+    during = answer(session, "always")
+    run(session, "記下來", use_it, use_it, text("ok"), during=during)
+    assert len(used) == 2 and len(during.asked) == 1 and run.snapshots == 0
+    assert "mcp__notes__add" in [t["function"]["name"] for t in run.requests[0]["tools"]]
+
+
+def test_voice_is_sent_to_the_speech_server(monkeypatch):
+    seen = {}
+
+    class Speech:
+        def __init__(self, **kwargs):
+            seen.update(kwargs)
+            self.audio = self.transcriptions = self
+
+        async def create(self, **kwargs):
+            seen.update(kwargs)
+            return type("R", (), {"text": " 你好 "})
+
+    cfg = AppConfig(litellm_api_key="main")
+    monkeypatch.setattr(server, "load_config", lambda: cfg)
+    monkeypatch.setattr(server, "AsyncOpenAI", Speech)
+    client = TestClient(server.app, base_url="http://127.0.0.1")
+    send = lambda data=b"abc": client.post("/api/transcribe", files={"file": ("voice.webm", data)})  # noqa: E731
+    assert send().status_code == 409
+    cfg.speech_model, cfg.speech_base_url = "whisper-1", "http://speech/v1"
+    assert send().json() == {"text": "你好"}
+    assert seen["base_url"] == "http://speech/v1" and seen["api_key"] == "main" and seen["file"] == ("voice.webm", b"abc")
+    assert send(b"").status_code == 400

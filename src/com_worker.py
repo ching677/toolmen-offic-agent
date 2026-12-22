@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 import queue
 import sys
 import threading
 import time
+import traceback
 from concurrent.futures import Future
 from typing import Any, Callable, TypeVar
 
@@ -69,8 +71,15 @@ class ComWorker:
                     try:
                         result = self._execute_with_retry(fn, args, kwargs)
                     except BaseException as exc:
+                        # Office objects must be let go on this thread, not wherever the error ends up.
+                        link: BaseException | None = exc
+                        while link:
+                            traceback.clear_frames(link.__traceback__)
+                            link = link.__cause__ or link.__context__
+                        gc.collect(1)
                         future.set_exception(exc)
                     else:
+                        gc.collect(1)
                         future.set_result(result)
                 self._queue.task_done()
         finally:

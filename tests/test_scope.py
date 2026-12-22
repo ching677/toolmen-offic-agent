@@ -49,6 +49,12 @@ def test_cross_app_tools_are_read_only():
     assert not names & {"word_write_paragraphs", "word_manage_styles", "excel_set_cell_range", "word_open_or_new"}
 
 
+def test_windows_only_tools_are_not_offered_in_officejs_mode():
+    names = lambda mode: {t["function"]["name"] for t in tools_for_host("powerpoint", AppConfig(driver_mode=mode))}  # noqa: E731
+    assert {"ppt_add_slides", "ppt_build_slides"} <= names("com")
+    assert not names("officejs") & {"ppt_add_slides", "ppt_build_slides"} and "ppt_edit_slide_text" in names("officejs")
+
+
 def _fake_openai(calls: list[tuple[str, dict]], requests: list[dict]):
     """A model that asks for the given tool calls, then answers."""
 

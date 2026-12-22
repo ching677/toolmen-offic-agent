@@ -15,7 +15,7 @@ from openai import AsyncOpenAI
 from pydantic import BaseModel
 from starlette.routing import Route
 
-from . import backup, goto
+from . import backup, connectors, goto
 from .agent import answer_approval, is_running, request_stop, run_agent_turn
 from .config import (
     SCREENSHOTS_DIR,
@@ -47,12 +47,16 @@ from .tool_registry import execute_tool_async
 from .tools_common import list_files
 
 ensure_dirs()
+MAX_AUDIO = 25 * 1024 * 1024  # the usual limit of transcription servers
 
 
 @asynccontextmanager
 async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     async with mcp_lifespan():
-        yield
+        try:
+            yield
+        finally:
+            await connectors.close()
 
 
 app = FastAPI(title="toolmen-offic-agent", version="0.2.0", lifespan=_lifespan)
@@ -137,6 +141,16 @@ class SessionCreateRequest(BaseModel):
 class SessionMoveRequest(BaseModel):
     host: str
     document_url: str = ""
+
+
+class ConnectorRequest(BaseModel):
+    setup: str
+    name: str = ""
+    token: str = ""
+
+
+class ConnectorChange(BaseModel):
+    enabled: bool | None = None  # None: connect again, signing in if needed
 
 
 class ApprovalRequest(BaseModel):
@@ -315,6 +329,62 @@ async def api_test_config() -> dict[str, Any]:
         return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
 
 
+@app.post("/api/transcribe")
+async def api_transcribe(file: UploadFile = File(...)) -> dict[str, str]:
+    cfg = load_config()
+    if not cfg.speech_model:
+        raise HTTPException(status_code=409, detail="還沒有設定語音模型")
+    audio = await file.read(MAX_AUDIO + 1)
+    if not audio or len(audio) > MAX_AUDIO:
+        raise HTTPException(status_code=400, detail="錄音是空的或太長")
+    client = AsyncOpenAI(
+        base_url=cfg.speech_base_url or cfg.litellm_base_url,
+        api_key=cfg.speech_api_key or cfg.litellm_api_key or "EMPTY",
+        timeout=60.0,
+    )
+    try:
+        # The prompt makes Whisper models write Traditional Chinese; it does not translate other languages.
+        result = await client.audio.transcriptions.create(
+            model=cfg.speech_model, file=(file.filename or "voice.webm", audio), prompt="以下是繁體中文的句子。"
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"語音辨識失敗：{exc}"[:300]) from exc
+    return {"text": result.text.strip()}
+
+
+# --- Connectors ---
+@app.get("/api/connectors")
+async def api_connectors() -> list[dict[str, Any]]:
+    return connectors.listing()
+
+
+@app.post("/api/connectors")
+async def api_add_connector(body: ConnectorRequest) -> list[dict[str, Any]]:
+    try:
+        return await connectors.add(body.setup, body.name, body.token)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/connectors/{connector_id}")
+async def api_change_connector(connector_id: str, body: ConnectorChange) -> dict[str, Any]:
+    try:
+        if body.enabled is None:
+            return await connectors.connect(connector_id)
+        return await connectors.change(connector_id, body.enabled)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="找不到這個連接器") from exc
+
+
+@app.delete("/api/connectors/{connector_id}")
+async def api_remove_connector(connector_id: str) -> dict[str, bool]:
+    try:
+        await connectors.remove(connector_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="找不到這個連接器") from exc
+    return {"ok": True}
+
+
 # --- Sessions ---
 @app.get("/api/sessions")
 async def api_list_sessions() -> list[dict[str, Any]]:
@@ -373,6 +443,7 @@ async def api_restore(session_id: str, body: RestoreRequest) -> dict[str, Any]:
     if is_running(session_id):
         raise HTTPException(status_code=409, detail="這個對話還在執行，請等它完成")
     copies = [m.get("backup") for m in session["messages"]] + [session.get("undo_restore")]
+    copies += [c for m in session["messages"] for c in m.get("other_backups", [])]
     copy = next((c for c in copies if c and c["id"] == body.backup_id), None)
     if copy is None or not session.get("host") or not session.get("doc"):
         raise HTTPException(status_code=404, detail="找不到這份備份")

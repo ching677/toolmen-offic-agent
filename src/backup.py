@@ -106,6 +106,8 @@ def restore(session_id: str, host: str, doc: dict[str, Any], backup: dict[str, s
     source = folder(session_id) / backup["file"]
     if not source.is_file():
         raise FileNotFoundError("這份備份已經不在了")
+    if "host" in backup:  # another app's file
+        return {"in_place": False, "name": run_com(_open_as_new_sync, backup["host"], str(source))}
     identity = doc["path"] or doc["name"]
     target = run_com(_target_sync, host, identity)
     if target is None or not same_document(backup, doc):
@@ -150,6 +152,8 @@ def forget_missing(session: dict[str, Any]) -> None:
     for m in session["messages"]:
         if m.get("backup") and not (folder(session["id"]) / m["backup"]["file"]).is_file():
             del m["backup"]
+        if copies := m.get("other_backups"):
+            m["other_backups"] = [c for c in copies if (folder(session["id"]) / c["file"]).is_file()]
 
 
 def delete_all(session_id: str) -> None:

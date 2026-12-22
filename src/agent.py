@@ -6,7 +6,7 @@ from typing import Any, AsyncIterator, Awaitable, TypeVar
 
 from openai import AsyncOpenAI, BadRequestError
 
-from . import backup
+from . import backup, connectors, deck
 from .config import AppConfig, load_config
 from .context import (
     SUMMARY_PROMPT,
@@ -20,9 +20,9 @@ from .context import (
     transcript_chunks,
 )
 from .driver import effective_driver, get_unified_office_status
-from .permissions import changes_file, describe, risk
+from .permissions import approval, changes_file
 from .prompts import build_system_prompt
-from .scope import bind_tool_call, describe_scope, scope_status, tools_for_host
+from .scope import bind_tool_call, describe_scope, other_file, scope_status, tools_for_host
 from .storage import list_skills, save_session
 from .tool_registry import execute_tool_async, tool_error
 from .tools_common import list_files
@@ -107,6 +107,17 @@ async def _summarise(
     return used_in, used_out
 
 
+async def _back_up_other(session_id: str, record: dict[str, Any], app: str, file: dict[str, str]) -> None:
+    """Copy another app's file once per reply, before its first change."""
+    copies = record.setdefault("other_backups", [])
+    if any(c["host"] == app and (c["path"] or c["name"]) == (file["path"] or file["name"]) for c in copies):
+        return
+    try:
+        copies.append({**await asyncio.to_thread(backup.snapshot, session_id, app, file), "host": app})
+    except Exception as exc:
+        record["backup_error"] = str(exc)[:200] or type(exc).__name__
+
+
 async def run_agent_turn(
     session: dict[str, Any],
     user_message: str,
@@ -119,7 +130,7 @@ async def run_agent_turn(
         yield _sse("error", {"message": "Please configure LiteLLM Base URL and Chat Model in Settings."})
         return
 
-    tools = tools_for_host(host, cfg)
+    tools = tools_for_host(host, cfg) + connectors.schemas()
     stop_event = asyncio.Event()
     _ACTIVE_STOPS[session_id] = stop_event
     # Saved after every step, so whatever cuts the turn short, the next one knows what was done.
@@ -148,7 +159,7 @@ async def run_agent_turn(
         except Exception as exc:
             office_status = {"error": str(exc)}
         if host:
-            office_status = scope_status(office_status, host, doc)
+            office_status = scope_status(office_status, host, doc, cfg.cross_app_edit)
         system_prompt = build_system_prompt(
             list_skills(),
             office_status,
@@ -156,7 +167,7 @@ async def run_agent_turn(
             getattr(cfg, f"instructions_{host}", "") if host else "",
         )
         if host:
-            system_prompt += "\n\n" + describe_scope(host, doc)
+            system_prompt += "\n\n" + describe_scope(host, doc, cfg.cross_app_edit)
 
         client = AsyncOpenAI(
             base_url=cfg.litellm_base_url,
@@ -331,19 +342,13 @@ async def run_agent_turn(
                             "The tool arguments were not valid JSON, probably cut off. Nothing was run. "
                             "Send them again, in smaller steps if they are long."
                         )
-                    bound_args = bind_tool_call(tool_name, args, host, doc)
-                    reason = risk(tool_name, bound_args)
-                    if reason or (
-                        cfg.permission_mode == "ask"
-                        and not session.get("allow_edits")
-                        and changes_file(tool_name, bound_args)
-                    ):
+                    bound_args = bind_tool_call(tool_name, args, host, doc, cfg.cross_app_edit)
+                    card = approval(tool_name, bound_args, host, session, ask=cfg.permission_mode == "ask")
+                    if card:
                         entry["result"] = "(waiting for the user's approval; not run)"
                         waiting = _PENDING[session_id, call_id] = asyncio.get_running_loop().create_future()
                         try:
-                            yield _sse(
-                                "approval", {"id": call_id, "risk": reason, **describe(tool_name, bound_args)}
-                            )
+                            yield _sse("approval", {**card, "id": call_id})
                             answer = await _unless_stopped(waiting, stop_event)
                         finally:
                             _PENDING.pop((session_id, call_id), None)
@@ -352,8 +357,8 @@ async def run_agent_turn(
                                 "The user declined this change, so nothing was changed. Do not try it again in another way."
                                 + (f" They said: {answer['note']}" if answer["note"] else " Ask what they would like instead.")
                             )
-                        if answer["decision"] == "always" and not reason:
-                            session["allow_edits"] = True
+                        if answer["decision"] == "always" and not card["risk"]:
+                            session.setdefault("allowed", []).append(card["key"])
                         entry["result"] = "(interrupted; it may or may not have been applied)"
                 except (PermissionError, ValueError) as exc:
                     res = tool_error(str(exc))
@@ -370,10 +375,30 @@ async def run_agent_turn(
                             backup.forget_missing(session)
                         except Exception as exc:
                             record["backup_error"] = str(exc)[:200] or type(exc).__name__
+                    if effective_driver(cfg) == "com" and changes_file(tool_name, bound_args):
+                        if other := other_file(tool_name, bound_args, host):
+                            await _back_up_other(session_id, record, *other)
+                            backup.forget_missing(session)
                     save_session(session)
-                    res = await execute_tool_async(
-                        tool_name, bound_args, cfg, document=(doc or {}).get("path", "")
-                    )
+                    if connectors.owner(tool_name):
+                        res = await _unless_stopped(connectors.call(tool_name, bound_args), stop_event)
+                    elif tool_name == "ppt_build_slides":
+                        yield _sse("notice", {"message": f"正在同時製作 {len(bound_args.get('slides') or [])} 張投影片…"})
+                        try:
+                            result, used_in, used_out = await _unless_stopped(
+                                deck.build(client, cfg, **bound_args), stop_event
+                            )
+                            turn_input, turn_output = turn_input + used_in, turn_output + used_out
+                            text = json.dumps(result, ensure_ascii=False)
+                            res = {"text": text, "images": [], "is_error": False}
+                        except _Stopped:
+                            raise
+                        except Exception as exc:
+                            res = tool_error(f"{type(exc).__name__}: {exc}")
+                    else:
+                        res = await execute_tool_async(
+                            tool_name, bound_args, cfg, document=(doc or {}).get("path", "")
+                        )
 
                 img_urls = [img["url"] for img in res["images"] if img.get("url")]
                 entry.update(result=res["text"][:4000], is_error=res["is_error"], images=img_urls)

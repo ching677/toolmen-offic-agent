@@ -186,6 +186,7 @@
   .slash button { display: block; width: 100%; padding: 7px 10px; text-align: left; border-radius: 0; }
   .slash button.current { background: var(--accent); color: #fff; }
   .slash small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: .7; }
+  #btnMic.on { background: var(--err); border-color: var(--err); }
   .goto { color: var(--accent); cursor: pointer; text-decoration: underline dotted; }
   .rev { border-bottom: 1px solid var(--border); padding: 9px 0; font-size: 12px; overflow-wrap: anywhere; }
   .rev small { color: var(--text-muted); display: block; margin-bottom: 3px; }
@@ -273,6 +274,7 @@
         <input type="file" id="chatFileInput" class="hidden" multiple />
         <button class="icon-btn btn-outline" id="btnAttach" title="Upload file">📎</button>
         <textarea id="chatInput" placeholder="輸入指令…"></textarea>
+        <button class="icon-btn btn-outline" id="btnMic" title="語音輸入">🎤</button>
         <button class="btn-primary" id="btnSend">送出</button>
         <button class="btn-danger hidden" id="btnStop">停止</button>
       </div>
@@ -349,6 +351,37 @@
           <input type="checkbox" id="cfgAutoOpen" />
           <label for="cfgAutoOpen" style="margin:0;font-size:12px;">打開這個檔案時，自動開啟側邊欄（設定會存在檔案裡，記得存檔）</label>
         </div>
+      </div>
+
+      <div class="section">
+        <h3>連接器</h3>
+        <div class="hint" style="margin-bottom:8px;">讓 AI 使用 Notion、Google Drive 等服務（MCP）。每次使用前都會先問你。</div>
+        <div id="connectorList"></div>
+        <div class="field"><label>網址，或服務提供的設定 JSON</label><textarea id="conSetup" rows="2" placeholder="https://mcp.notion.com/mcp"></textarea></div>
+        <div class="row">
+          <div class="field"><label>名稱</label><input id="conName" placeholder="Notion" /></div>
+          <div class="field"><label>Token（選填）</label><input id="conToken" type="password" placeholder="需要登入時會開瀏覽器" /></div>
+        </div>
+        <button class="btn-outline" id="btnAddConnector">＋ 加入連接器</button>
+      </div>
+
+      <div class="section">
+        <h3>跨程式編輯</h3>
+        <div class="switch-row">
+          <input type="checkbox" id="cfgCrossApp" />
+          <label for="cfgCrossApp" style="margin:0;font-size:12px;">允許一個對話同時修改 Word、PowerPoint、Excel 的檔案。第一次改到別的檔案時會先問你。立即儲存</label>
+        </div>
+        <div class="hint">開啟後每則訊息大約多用 8,000 tokens。</div>
+      </div>
+
+      <div class="section">
+        <h3>語音輸入</h3>
+        <div class="field"><label>語音模型（留空就不使用）</label><input id="cfgSpeechModel" placeholder="例如 whisper-1" /></div>
+        <div class="row">
+          <div class="field"><label>Base URL（選填）</label><input id="cfgSpeechUrl" placeholder="留空沿用主設定" /></div>
+          <div class="field"><label>API Key（選填）</label><input id="cfgSpeechKey" type="password" placeholder="留空沿用主設定" /></div>
+        </div>
+        <div class="hint">沒有語音模型時，可以點一下輸入框，再按 Win + H 用 Windows 內建的語音輸入。</div>
       </div>
 
       <div class="section">
@@ -586,6 +619,7 @@
     if (tab === "settings") {
       loadConfig();
       loadSkills();
+      loadConnectors().catch((e) => toast(e.message, true));
       $("autoOpenRow").classList.toggle("hidden", !docSettings());
       $("cfgAutoOpen").checked = !!docSettings()?.get(AUTO_OPEN);
     }
@@ -658,8 +692,9 @@
     const curName = state.currentSession?.name || "New Chat";
     $("currentSessionLabel").textContent = curName;
     const cur = state.currentSession;
-    $("chatInput").placeholder =
-      `輸入指令… (只會修改 ${HOST_LABELS[state.host]}${cur?.doc ? `：${cur.doc.name}` : ""}，打 / 選技能)`;
+    $("chatInput").placeholder = state.config?.cross_app_edit
+      ? "輸入指令… (可以修改其他 Office 檔案，打 / 選技能)"
+      : `輸入指令… (只會修改 ${HOST_LABELS[state.host]}${cur?.doc ? `：${cur.doc.name}` : ""}，打 / 選技能)`;
     $("sessionList").innerHTML = state.sessions.map((s) => `
       <button class="dropdown-item ${s.id === curId ? "current" : ""}" data-sid="${escHtml(s.id)}">
         <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escHtml(s.name)}</span>
@@ -808,7 +843,7 @@
       card.remove();
     };
     row.append(actionButton("允許", () => answer("once"), true));
-    if (!req.risk) row.append(actionButton("這個對話都允許", () => answer("always")));
+    if (!req.risk) row.append(actionButton(req.always, () => answer("always")));
     row.append(actionButton("拒絕", () => answer("deny")));
     card.append(note, row);
     return card;
@@ -883,8 +918,23 @@
     } else if (msg.backup) {
       rows.push(actionRow("", actionButton("↩ 復原這次修改", (e) => confirmRestore(e.target, msg.backup, false))));
     }
+    for (const copy of msg.other_backups || []) {
+      const btn = actionButton(`打開修改前的 ${copy.name}`, () => openOtherBackup(btn, copy));
+      rows.push(actionRow("", btn));
+    }
     if (msg.backup_error) rows.push(actionRow("⚠ 這次修改沒有備份，無法一鍵復原"));
     return rows;
+  }
+
+  async function openOtherBackup(btn, copy) {
+    btn.disabled = true;
+    try {
+      const res = await postJson(`/api/sessions/${state.currentSession.id}/restore`, { backup_id: copy.id });
+      toast(`已在新視窗打開：${res.name}`);
+    } catch (e) {
+      toast(e.message, true);
+    }
+    btn.disabled = false;
   }
 
   // Office blocks window.confirm in sidebars, so ask inside the message.
@@ -1272,6 +1322,10 @@
     $("cfgAllowRawCom").checked = !!cfg.allow_raw_com_exec;
     $("permMode").value = cfg.permission_mode;
     $("cfgInstructions").value = cfg[`instructions_${state.host}`] || "";
+    $("cfgCrossApp").checked = !!cfg.cross_app_edit;
+    $("cfgSpeechModel").value = cfg.speech_model || "";
+    $("cfgSpeechUrl").value = cfg.speech_base_url || "";
+    $("cfgSpeechKey").value = cfg.speech_api_key || "";
     $("instructionsTitle").textContent = `給 ${HOST_LABELS[state.host]} 的固定指示`;
     renderModels();
     renderFooter();
@@ -1300,6 +1354,100 @@
     else settings.remove(AUTO_OPEN);
     return new Promise((resolve, reject) => settings.saveAsync((r) =>
       (r.status === "succeeded" ? resolve() : reject(new Error(r.error?.message || "無法寫入檔案")))));
+  }
+
+  async function loadConnectors(items) {
+    const list = items || (await api("/api/connectors"));
+    $("connectorList").innerHTML = list.map((c) => `
+      <div class="file-row" data-con="${escHtml(c.id)}">
+        <div class="file-meta">
+          <div class="file-name"><input type="checkbox" data-con-act="toggle" ${c.enabled ? "checked" : ""} title="啟用" style="width:auto;" /> ${escHtml(c.name)}</div>
+          <div class="file-sub" title="${escHtml(c.tools.join("、"))}">${escHtml(c.where)}<br>${c.tools.length} 個工具，約 ${c.tokens} tokens</div>
+          ${c.error ? `<div class="file-sub" style="color:var(--err);white-space:normal;">${escHtml(c.error)}</div>` : ""}
+        </div>
+        <div class="file-actions">
+          <button class="btn-outline" data-con-act="connect">重新連線</button>
+          <button class="btn-outline" style="color:var(--err);" data-con-act="remove">刪</button>
+        </div>
+      </div>`).join("");
+  }
+
+  async function connectorAction(e) {
+    const act = e.target.dataset.conAct;
+    if (!act) return;
+    const url = `/api/connectors/${encodeURIComponent(e.target.closest("[data-con]").dataset.con)}`;
+    e.target.disabled = true;
+    if (act === "connect") toast("連線中，需要登入時會打開瀏覽器…");
+    try {
+      if (act === "remove") await api(url, { method: "DELETE" });
+      else await postJson(url, act === "toggle" ? { enabled: e.target.checked } : {});
+    } catch (err) {
+      toast(err.message, true);
+    }
+    await loadConnectors();
+  }
+
+  async function addConnector() {
+    const btn = $("btnAddConnector");
+    if (!$("conSetup").value.trim()) return;
+    btn.disabled = true;
+    btn.textContent = "連線中，需要登入時會打開瀏覽器…";
+    try {
+      const added = await postJson("/api/connectors", {
+        setup: $("conSetup").value, name: $("conName").value, token: $("conToken").value,
+      });
+      for (const id of ["conSetup", "conName", "conToken"]) $(id).value = "";
+      const bad = added.filter((c) => c.error);
+      toast(bad.length ? `已加入，但連不上：${bad.map((c) => c.name).join("、")}` : "已加入連接器", !!bad.length);
+      await loadConnectors();
+    } catch (err) {
+      toast(err.message, true);
+    }
+    btn.disabled = false;
+    btn.textContent = "＋ 加入連接器";
+  }
+
+  // --- Voice input ---
+  let recorder = null;
+
+  async function toggleMic() {
+    if (recorder) return recorder.stop();
+    if (!state.config.speech_model) {
+      $("chatInput").focus();
+      return toast("按 Win + H 可以用 Windows 語音輸入；或在 ⚙ 設定填語音模型");
+    }
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch {
+      $("chatInput").focus();
+      return toast("側邊欄不能使用麥克風，請按 Win + H 用 Windows 語音輸入", true);
+    }
+    const parts = [];
+    recorder = new MediaRecorder(stream);
+    recorder.ondataavailable = (e) => parts.push(e.data);
+    recorder.onstop = async () => {
+      const type = recorder.mimeType;
+      recorder = null;
+      stream.getTracks().forEach((t) => t.stop());
+      $("btnMic").classList.remove("on");
+      $("btnMic").disabled = true;
+      try {
+        const form = new FormData();
+        form.append("file", new Blob(parts, { type }), type.includes("mp4") ? "voice.mp4" : "voice.webm");
+        const { text } = await api("/api/transcribe", { method: "POST", body: form });
+        const box = $("chatInput");
+        box.value += (box.value && !/\s$/.test(box.value) ? " " : "") + text;
+        box.focus();
+        if (!text) toast("沒有聽到聲音", true);
+      } catch (e) {
+        toast(e.message, true);
+      }
+      $("btnMic").disabled = false;
+    };
+    recorder.start();
+    $("btnMic").classList.add("on");
+    toast("錄音中，再按一次結束");
   }
 
   // --- "/" lists the skills ---
@@ -1348,6 +1496,9 @@
   async function saveConfigFromUI() {
     const payload = {
       [`instructions_${state.host}`]: $("cfgInstructions").value.trim(),
+      speech_model: $("cfgSpeechModel").value.trim(),
+      speech_base_url: $("cfgSpeechUrl").value.trim(),
+      speech_api_key: $("cfgSpeechKey").value.trim(),
       litellm_base_url: $("cfgBaseUrl").value.trim(),
       litellm_api_key: $("cfgApiKey").value.trim(),
       chat_model: $("cfgChatModel").value.trim(),
@@ -1470,6 +1621,18 @@
   };
   $("btnSend").onclick = () => sendMessage();
   $("btnStop").onclick = stopGeneration;
+  $("connectorList").onclick = connectorAction;
+  $("btnAddConnector").onclick = addConnector;
+  $("btnMic").onclick = toggleMic;
+  $("cfgCrossApp").onchange = async (e) => {
+    try {
+      state.config = await postJson("/api/config", { cross_app_edit: e.target.checked });
+      renderSessionDropdown();
+    } catch (err) {
+      e.target.checked = !e.target.checked;
+      toast(`沒有儲存：${err.message}`, true);
+    }
+  };
   $("chatInput").addEventListener("input", updateSlash);
   $("chatInput").addEventListener("blur", () => setTimeout(closeSlash, 150));
   $("slashMenu").addEventListener("mousedown", (e) => {

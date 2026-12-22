@@ -7,6 +7,7 @@ from pathlib import PurePosixPath
 from typing import Any
 from urllib.parse import unquote
 
+from . import deck
 from .com_worker import run_com
 from .config import AppConfig
 from .driver import effective_driver
@@ -22,16 +23,18 @@ _COM = {
 }
 _DOC_ARG = {"word": "doc_name", "powerpoint": "pres_name", "excel": "workbook_name"}
 
-# A chat may read the other apps ("turn my Word file into slides") but never change them.
+# A chat may read the other apps ("turn my Word file into slides"), and change them only when the user allows it.
 CROSS_APP_READS = {
     "word_get_info",
     "word_get_document_text",
     "word_get_document_structure",
+    "word_check_document",
     "word_screenshot",
     "ppt_get_info",
     "ppt_list_slide_shapes",
     "ppt_read_slide",
     "ppt_screenshot",
+    "ppt_read_template",
     "excel_get_info",
     "excel_get_cell_ranges",
     "excel_get_range_as_csv",
@@ -101,7 +104,10 @@ async def resolve_document(cfg: AppConfig, host: str, url: str) -> dict[str, str
 
 def tools_for_host(host: str | None, cfg: AppConfig) -> list[dict[str, Any]]:
     tools = available_tools(cfg)
-    if not host:
+    if host == "powerpoint" or (host and cfg.cross_app_edit):
+        if effective_driver(cfg) == "com":
+            tools = [*tools, deck.SCHEMA]
+    if not host or cfg.cross_app_edit:
         return tools
     return [
         s
@@ -112,7 +118,7 @@ def tools_for_host(host: str | None, cfg: AppConfig) -> list[dict[str, Any]]:
 
 
 def bind_tool_call(
-    name: str, args: dict[str, Any], host: str | None, doc: dict[str, Any] | None
+    name: str, args: dict[str, Any], host: str | None, doc: dict[str, Any] | None, cross_app: bool = False
 ) -> dict[str, Any]:
     """Return the arguments to run with, or raise if this chat may not run the tool."""
     if not host:
@@ -121,6 +127,11 @@ def bind_tool_call(
     if target is not None and target != host:
         if name in CROSS_APP_READS:
             return args
+        if cross_app:
+            key = "document" if name == "office_exec_com" else _DOC_ARG[target]
+            if name.endswith("_open_or_new") or str(args.get(key) or "").strip():
+                return args
+            raise ValueError(f"Pass `{key}`: say which open {HOST_LABELS[target]} file to work on. Nothing was changed.")
         label = HOST_LABELS[host]
         raise PermissionError(
             f"This chat belongs to {label} and cannot change {HOST_LABELS[target]}. "
@@ -135,7 +146,17 @@ def bind_tool_call(
     return args
 
 
-def describe_scope(host: str, doc: dict[str, Any] | None) -> str:
+def other_file(name: str, args: dict[str, Any], host: str | None) -> tuple[str, dict[str, str]] | None:
+    """(app, file) when a bound call works on a file of another app than the chat's."""
+    target = host_for_tool(name, args)
+    if not host or target in (None, host):
+        return None
+    identity = str(args.get("document" if name == "office_exec_com" else _DOC_ARG[target]) or "").strip()
+    file = PurePosixPath(identity.replace("\\", "/")).name
+    return target, {"name": file, "path": identity if file != identity else ""}
+
+
+def describe_scope(host: str, doc: dict[str, Any] | None, cross_app: bool = False) -> str:
     label = HOST_LABELS[host]
     name = f"`{doc['name']}`" if doc else "the open file"
     return (
@@ -143,11 +164,19 @@ def describe_scope(host: str, doc: dict[str, Any] | None) -> str:
         f"- Requests such as \"this file\", \"here\" or \"write it in\" always mean {name} in {label}.\n"
         f"- `{_DOC_ARG[host]}` already defaults to {name}. Pass it only when the user explicitly names "
         f"another open {label} file, or for a file you just created with the open_or_new tool.\n"
-        f"- Other Office apps are read-only here. Read them only when the user refers to them."
+        + (
+            "- The user also lets you change files in the other Office apps, but only when the request is about them. "
+            f"Name the file every time: {', '.join(f'`{_DOC_ARG[h]}` for {HOST_LABELS[h]}' for h in HOST_LABELS if h != host)}. "
+            "Never guess which file is meant; ask if several fit."
+            if cross_app
+            else "- Other Office apps are read-only here. Read them only when the user refers to them."
+        )
     )
 
 
-def scope_status(status: dict[str, Any], host: str, doc: dict[str, Any] | None) -> dict[str, Any]:
+def scope_status(
+    status: dict[str, Any], host: str, doc: dict[str, Any] | None, cross_app: bool = False
+) -> dict[str, Any]:
     """Keep only what concerns this chat, so another app's open file does not look like the target."""
     own = status.get(host, {})
     own_doc = {
@@ -160,5 +189,5 @@ def scope_status(status: dict[str, Any], host: str, doc: dict[str, Any] | None) 
         for h, s in status.items()
         if h in HOST_LABELS and h != host
     }
-    out["other_open_files_read_only"] = {h: n for h, n in others.items() if n}
+    out["other_open_files" if cross_app else "other_open_files_read_only"] = {h: n for h, n in others.items() if n}
     return out

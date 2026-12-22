@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from typing import Any
 
+from . import connectors
 from .office_js_bridge import host_for_tool
-from .scope import CROSS_APP_READS
+from .scope import CROSS_APP_READS, HOST_LABELS, other_file
 from .tool_registry import FEATURES, TOOL_SCHEMAS
 
 READ_ONLY = CROSS_APP_READS | {"word_get_ooxml", "ppt_verify_slides"}.union(*(m.READ_ONLY for m in FEATURES))
+MANY_CELLS = 50
 _READ_ACTIONS = {"list", "get", "read"}
 _DEFAULT_ACTION = {
     s["function"]["name"]: s["function"]["parameters"].get("properties", {}).get("action", {}).get("default")
@@ -55,8 +57,37 @@ def risk(name: str, args: dict[str, Any]) -> str | None:
         return "移除重複的資料列"
     if name == "excel_clear_range" and not args.get("range_addr"):
         return "清除整張工作表"
-    if name in ("excel_set_cell_range", "excel_import_csv") and args.get("allow_overwrite"):
-        return "覆蓋已經有內容的儲存格"
+    if name == "excel_set_cell_range" and args.get("allow_overwrite"):
+        # Small edits of filled cells are everyday work, and the file is backed up first.
+        cells = sum(len(row) for row in args.get("values") or args.get("cells") or [] if isinstance(row, list))
+        if cells >= MANY_CELLS:
+            return f"一次覆蓋 {cells} 個儲存格"
+    if name == "excel_import_csv" and args.get("allow_overwrite"):
+        return "匯入的資料會覆蓋已經有內容的儲存格"
+    return None
+
+
+def approval(
+    name: str, args: dict[str, Any], host: str | None, session: dict[str, Any], ask: bool
+) -> dict[str, Any] | None:
+    """The confirmation this call needs, or None. `key` is what "always in this chat" would allow."""
+    allowed = session.get("allowed", [])
+    if owner := connectors.owner(name):
+        slug, label, tool = owner
+        key = f"connector:{slug}"
+        card = {"title": f"使用「{label}」：{tool}", "lines": describe(name, args)["lines"], "always": f"這個對話都允許用「{label}」"}
+        return None if key in allowed else {**card, "risk": None, "key": key}
+    reason, card = risk(name, args), describe(name, args)
+    other = other_file(name, args, host) if changes_file(name, args) else None
+    if other:
+        app, file = other
+        card["title"] += f"（{HOST_LABELS[app]}：{file['name']}）"
+        key = "file:" + (file["path"] or file["name"]).lower()
+        if reason or key not in allowed:
+            return {**card, "risk": reason, "key": key, "always": f"這個對話都允許改「{file['name']}」"}
+        return None
+    if reason or (ask and "edits" not in allowed and changes_file(name, args)):
+        return {**card, "risk": reason, "key": "edits", "always": "這個對話都允許"}
     return None
 
 
