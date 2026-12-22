@@ -248,7 +248,7 @@ def _excel_sort_sync(
     sorter = lo.Sort if lo is not None else ws.Sort
     sorter.SortFields.Clear()
     for pos, desc in order:
-        sorter.SortFields.Add(Key=body.Columns(pos), SortOn=0, Order=2 if desc else 1, DataOption=0)
+        sorter.SortFields.Add(body.Columns(pos), 0, 2 if desc else 1)
     if lo is None:
         sorter.SetRange(rng)
     sorter.Header = 1 if header else 2

@@ -143,7 +143,9 @@ def _word_apply_template_sync(
     path: str, page_setup: bool, header_footer: bool, clear_manual_format: bool, doc_name: str | None
 ) -> dict[str, Any]:
     app, doc = _get_word_and_doc(doc_name)
-    tpl = app.Documents.Open(path, ReadOnly=True, AddToRecentFiles=False, Visible=False)
+    # By position: pywin32 shifts named arguments when earlier ones are left out. Read-only, not in the
+    # recent files, UTF-8 (only used for text files), no window.
+    tpl = app.Documents.Open(path, False, True, False, "", "", False, "", "", 0, 65001, False)
     undo = None
     try:
         if str(tpl.FullName).lower() == str(doc.FullName).lower():

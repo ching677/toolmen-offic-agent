@@ -7,7 +7,7 @@ from typing import Any, Callable
 from .config import AppConfig, load_config
 from .driver import effective_driver
 from .ocr import pdf_to_images, read_pdf
-from .office import excel, excel_analysis, excel_data, powerpoint, ppt_design, selection, templates, word, word_refs, word_review
+from .office import excel, excel_analysis, excel_data, powerpoint, ppt_design, ppt_icons, selection, templates, word, word_refs, word_review
 from .office.schema import tool as _fn
 from .office_js_bridge import host_for_tool, office_js_bridge
 from . import tools_common
@@ -772,7 +772,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
 ]
 
 # Newer features live in their own modules: SCHEMAS, HANDLERS, and READ_ONLY calls that change nothing.
-FEATURES = (word_review, word_refs, excel_data, excel_analysis, ppt_design, selection, templates)
+FEATURES = (word_review, word_refs, excel_data, excel_analysis, ppt_design, ppt_icons, selection, templates)
 for _module in FEATURES:
     TOOL_SCHEMAS += _module.SCHEMAS
 

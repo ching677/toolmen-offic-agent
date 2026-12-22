@@ -34,6 +34,7 @@ XL_THIN = 2
 XL_SRC_RANGE = 1
 XL_YES = 1
 XL_VALUES = -4163
+XL_FORMULAS = -4123
 XL_PART = 2
 XL_BY_ROWS = 1
 XL_NEXT = 1
@@ -332,30 +333,21 @@ def _excel_search_data_sync(
         if len(matches) >= max_results:
             break
         ur = ws.UsedRange
-        first = ur.Find(
-            What=query,
-            LookIn=XL_VALUES,
-            LookAt=XL_PART,
-            SearchOrder=XL_BY_ROWS,
-            SearchDirection=XL_NEXT,
-            MatchCase=bool(match_case),
-        )
-        if first is None:
-            continue
-        first_addr = _addr(first)
-        cell = first
-        while cell is not None and len(matches) < max_results:
-            addr = _addr(cell)
-            matches.append(
-                {
-                    "sheet": str(ws.Name),
-                    "cell": addr,
-                    "value": serialize_com_value(cell.Value),
-                }
-            )
-            cell = ur.FindNext(cell)
-            if cell is None or _addr(cell) == first_addr:
-                break
+        last = ur.Cells(int(ur.Rows.Count), int(ur.Columns.Count))  # searching after it starts at the first cell
+        seen: set[str] = set()
+        # Values finds what a formula shows but skips hidden rows; Formulas finds typed text there too.
+        for look_in in (XL_VALUES, XL_FORMULAS):
+            # By position: pywin32 shifts named arguments when an earlier one (After) is left out.
+            cell = ur.Find(query, last, look_in, XL_PART, XL_BY_ROWS, XL_NEXT, bool(match_case))
+            first_addr = _addr(cell) if cell is not None else ""
+            while cell is not None and len(matches) < max_results:
+                addr = _addr(cell)
+                if addr not in seen:
+                    seen.add(addr)
+                    matches.append({"sheet": str(ws.Name), "cell": addr, "value": serialize_com_value(cell.Value)})
+                cell = ur.FindNext(cell)
+                if cell is None or _addr(cell) == first_addr:
+                    break
     return {"query": query, "count": len(matches), "matches": matches}
 
 
@@ -625,9 +617,9 @@ def _excel_modify_workbook_structure_sync(
     if act == "add":
         if after_sheet is not None:
             ref = _get_sheet(wb, after_sheet)
-            ws = wb.Worksheets.Add(After=ref)
+            ws = wb.Worksheets.Add(None, ref)  # by position: pywin32 takes After= as Before
         else:
-            ws = wb.Worksheets.Add(After=wb.Worksheets(wb.Worksheets.Count))
+            ws = wb.Worksheets.Add(None, wb.Worksheets(wb.Worksheets.Count))
         if new_name:
             ws.Name = new_name
         return {"action": act, "sheet": str(ws.Name), "sheet_count": int(wb.Worksheets.Count)}
@@ -647,7 +639,7 @@ def _excel_modify_workbook_structure_sync(
             app.DisplayAlerts = prev_alerts
         return {"action": act, "sheet_count": int(wb.Worksheets.Count)}
     if act == "copy":
-        ws.Copy(After=ws)
+        ws.Copy(None, ws)
         copied = wb.ActiveSheet
         if new_name:
             copied.Name = new_name

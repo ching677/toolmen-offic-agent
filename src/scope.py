@@ -7,7 +7,7 @@ from pathlib import PurePosixPath
 from typing import Any
 from urllib.parse import unquote
 
-from . import deck
+from . import assistant_tools, deck
 from .com_worker import run_com
 from .config import AppConfig
 from .driver import effective_driver
@@ -103,7 +103,7 @@ async def resolve_document(cfg: AppConfig, host: str, url: str) -> dict[str, str
 
 
 def tools_for_host(host: str | None, cfg: AppConfig) -> list[dict[str, Any]]:
-    tools = available_tools(cfg)
+    tools = [*available_tools(cfg), *assistant_tools.schemas(cfg)]
     if host == "powerpoint" or (host and cfg.cross_app_edit):
         if effective_driver(cfg) == "com":
             tools = [*tools, deck.SCHEMA]

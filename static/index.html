@@ -182,6 +182,12 @@
   .composer-tools { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
   .composer-tools select { width: auto; max-width: 100%; padding: 3px 6px; font-size: 11px; }
   .composer { position: relative; }
+  .ideas { display: flex; flex-direction: column; gap: 6px; margin: 16px auto 0; max-width: 340px; }
+  .ideas button { border: 1px solid var(--border); background: var(--bg-2); color: var(--text-2); padding: 8px 11px; text-align: left; font-size: 12px; white-space: normal; }
+  .pics { display: flex; flex-wrap: wrap; gap: 6px; }
+  .pics span { position: relative; }
+  .pics img { height: 52px; max-width: 90px; object-fit: cover; border-radius: 6px; border: 1px solid var(--border); display: block; }
+  .pics button { position: absolute; top: -5px; right: -5px; width: 18px; height: 18px; padding: 0; border-radius: 50%; background: var(--bg-3); color: var(--text); border: 1px solid var(--border); font-size: 11px; line-height: 1; }
   .quick { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 11px; color: var(--text-muted); }
   .quick button:disabled { opacity: .5; }
   .slash { position: absolute; left: 10px; right: 10px; bottom: 100%; max-height: 230px; overflow-y: auto; z-index: 30; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-2); box-shadow: 0 6px 20px rgba(0,0,0,.3); }
@@ -233,7 +239,8 @@
           <button class="dropdown-item" id="btnNewSession" style="color:var(--accent);font-weight:600;">＋ New Chat</button>
           <div class="menu-caption dropdown-sep">這個檔案</div>
           <div class="dropdown-list" id="sessionList"></div>
-          <button class="dropdown-item dropdown-sep" id="btnOtherChats"><span>🗂 其他檔案的對話</span><span>›</span></button>
+          <button class="dropdown-item dropdown-sep" id="btnExport"><span>⤓ 匯出這個對話</span></button>
+          <button class="dropdown-item" id="btnOtherChats"><span>🗂 其他檔案的對話</span><span>›</span></button>
           <button class="dropdown-item dropdown-sep" id="btnDeleteSession" style="color:var(--err);">🗑 Delete Current Session</button>
         </div>
       </div>
@@ -267,11 +274,13 @@
         <div style="font-size:15px;font-weight:600;color:var(--text);">toolmen-offic-agent</div>
         <div>Windows 本機 Word / PowerPoint / Excel COM + Chandra OCR</div>
         <div style="font-size:11px;margin-top:6px;">拖放 PDF / Office 檔案進視窗即可上傳，直接輸入指令開始編輯。</div>
+        <div class="ideas" id="ideas"></div>
       </div>
       <div id="messages"></div>
     </div>
     <div class="composer">
       <div class="slash hidden" id="slashMenu"></div>
+      <div class="pics hidden" id="picBar"></div>
       <div class="quick hidden" id="quickBar">
         <span>選取的文字</span>
         <button class="pill" data-quick="polish" title="修正錯字，讓文句通順">潤稿</button>
@@ -368,6 +377,28 @@
         <div class="switch-row hidden" id="autoOpenRow">
           <input type="checkbox" id="cfgAutoOpen" />
           <label for="cfgAutoOpen" style="margin:0;font-size:12px;">打開這個檔案時，自動開啟側邊欄（設定會存在檔案裡，記得存檔）</label>
+        </div>
+      </div>
+
+      <div class="section hidden" id="excelLogSection">
+        <h3>修改紀錄表</h3>
+        <div class="switch-row">
+          <input type="checkbox" id="cfgExcelLog" />
+          <label for="cfgExcelLog" style="margin:0;font-size:12px;">AI 修改後，在活頁簿的「AI 修改紀錄」工作表記下時間、你的要求和修改內容。立即儲存</label>
+        </div>
+      </div>
+
+      <div class="section">
+        <h3>記憶</h3>
+        <div class="switch-row">
+          <input type="checkbox" id="cfgMemory" />
+          <label for="cfgMemory" style="margin:0;font-size:12px;">讓 AI 記住你的偏好，所有對話都會參考。立即儲存</label>
+        </div>
+        <div class="hint">對 AI 說「記住我的報告都用標楷體」就會存下來。內容只存在這台電腦，會隨訊息傳給你設定的模型。</div>
+        <div id="memoryList" style="margin:8px 0;"></div>
+        <div class="row">
+          <input id="memoryText" maxlength="300" placeholder="自己加一則" />
+          <button class="btn-outline" id="btnAddMemory" style="flex:0 0 auto;">＋ 加入</button>
         </div>
       </div>
 
@@ -469,7 +500,7 @@
         <h3>Skills 管理 (<code>skills/*.md</code>)</h3>
         <div id="skillsList" style="margin-bottom:10px;"></div>
         <div class="field"><label>Skill 名稱</label><input id="skillName" placeholder="例如：official-report" /></div>
-        <div class="field"><label>內容 (Markdown)</label><textarea id="skillContent" rows="5" placeholder="# 規則說明..."></textarea></div>
+        <div class="field"><label>內容 (Markdown)</label><textarea id="skillContent" rows="5" placeholder="# 規則說明..."></textarea><div class="hint">一般技能每次對話都會照做。開頭加上 <code>---</code>、<code>description: 什麼時候用</code>、<code>---</code> 三行，就只在需要時才使用。</div></div>
         <div style="display:flex;gap:8px;align-items:center;">
           <button class="btn-primary" id="btnSaveSkill">儲存 Skill</button>
           <input type="file" id="skillFileInput" class="hidden" accept=".md,.txt" />
@@ -640,6 +671,7 @@
     if (tab === "settings") {
       loadConfig();
       loadSkills();
+      loadMemory().catch((e) => toast(e.message, true));
       loadConnectors().catch((e) => toast(e.message, true));
       $("autoOpenRow").classList.toggle("hidden", !docSettings());
       $("cfgAutoOpen").checked = !!docSettings()?.get(AUTO_OPEN);
@@ -711,6 +743,44 @@
     }
   }
 
+  // --- Ideas for an empty chat ---
+  const IDEAS = {
+    word: ["幫這份文件寫一頁執行摘要，包含建議和主要風險", "找出前後不一致的用詞，並建議修正", "校對全文，只改確定的錯誤", "先不要修改，列出你會怎麼改進這份文件"],
+    powerpoint: ["這份簡報的故事線是什麼？還缺哪些內容？", "把附加的文件做成 5 張投影片，沿用目前的風格", "檢查每一張的排版和錯字", "先不要修改，列出你會改哪幾張、為什麼"],
+    excel: ["說明這個活頁簿在算什麼、公式怎麼串起來", "找出公式錯誤的原因，並建議怎麼修", "整理這張表：統一格式、修正標籤、找出重複", "新增一張工作表，比較基準、樂觀、悲觀情境"],
+  };
+
+  function renderIdeas() {
+    $("ideas").innerHTML = IDEAS[state.host].map((t) => `<button>${escHtml(t)}</button>`).join("");
+  }
+
+  // --- Pictures for the next message ---
+  const isPicture = (name) => /\.(png|jpe?g|webp|gif|bmp)$/i.test(name);
+  const fileUrl = (path) => `/api/files/download?path=${encodeURIComponent(path)}`;
+  state.pictures = [];
+
+  function renderPictures() {
+    $("picBar").classList.toggle("hidden", !state.pictures.length);
+    $("picBar").innerHTML = state.pictures.map((p, i) =>
+      `<span><img src="${escHtml(fileUrl(p))}" title="${escHtml(p)}" alt="" /><button data-pic="${i}" title="不要附上">✕</button></span>`).join("");
+  }
+
+  function attachPicture(path) {
+    if (state.pictures.includes(path)) return;
+    if (state.pictures.length === 4) return toast("一則訊息最多 4 張圖片", true);
+    state.pictures.push(path);
+    renderPictures();
+  }
+
+  function pastePictures(e) {
+    const files = [...(e.clipboardData?.files || [])].filter((f) => f.type.startsWith("image/"));
+    // Copying cells or text from Office also puts a picture of them on the clipboard; then the text is meant.
+    if (!files.length || e.clipboardData.getData("text/plain")) return;
+    e.preventDefault();
+    const stamp = new Date().toISOString().replace(/\D/g, "").slice(0, 17);
+    uploadFiles(files.map((f, i) => new File([f], `貼上_${stamp}_${i + 1}.${f.type.split("/")[1].replace("jpeg", "jpg")}`, { type: f.type })));
+  }
+
   // --- Buttons for the selected text ---
   function renderQuick() {
     $("quickBar").classList.toggle("hidden", !state.selected || state.isStreaming);
@@ -744,8 +814,8 @@
     $("currentSessionLabel").textContent = curName;
     const cur = state.currentSession;
     $("chatInput").placeholder = state.config?.cross_app_edit
-      ? "輸入指令… (可以修改其他 Office 檔案，打 / 選技能)"
-      : `輸入指令… (只會修改 ${HOST_LABELS[state.host]}${cur?.doc ? `：${cur.doc.name}` : ""}，打 / 選技能)`;
+      ? "可以修改其他 Office 檔案。/ 選技能，@ 指定範圍"
+      : `只會修改 ${cur?.doc ? cur.doc.name : HOST_LABELS[state.host]}。/ 選技能，@ 指定範圍`;
     $("sessionList").innerHTML = state.sessions.map((s) => `
       <button class="dropdown-item ${s.id === curId ? "current" : ""}" data-sid="${escHtml(s.id)}">
         <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escHtml(s.name)}</span>
@@ -771,6 +841,19 @@
       body.className = "msg-body";
       body.textContent = msg.content || "";
       wrap.appendChild(body);
+      if (msg.images?.length) {
+        const pics = document.createElement("div");
+        pics.className = "pics";
+        for (const path of msg.images) {
+          const img = document.createElement("img");
+          img.src = fileUrl(path);
+          img.alt = path;
+          img.onclick = () => openLightbox(img.src);
+          img.onerror = () => img.replaceWith(`（圖片已刪除：${path}）`);
+          pics.appendChild(img);
+        }
+        wrap.appendChild(pics);
+      }
       return wrap;
     }
 
@@ -973,6 +1056,10 @@
       const btn = actionButton(`打開修改前的 ${copy.name}`, () => openOtherBackup(btn, copy));
       rows.push(actionRow("", btn));
     }
+    for (const tc of msg.tool_calls || []) {
+      const note = tc.name === "remember" && !tc.is_error && state.memory.find((n) => tc.result.includes(`"${n.id}"`));
+      if (note) rows.push(actionRow(`🧠 已記住：${note.text}`, actionButton("忘掉", (e) => forget(note.id).then(() => e.target.closest(".msg-action").remove()).catch((err) => toast(err.message, true)))));
+    }
     if (msg.backup_error) rows.push(actionRow("⚠ 這次修改沒有備份，無法一鍵復原"));
     return rows;
   }
@@ -1154,20 +1241,25 @@
   async function sendMessage(preset = "") {
     const text = preset || $("chatInput").value.trim();
     if (!text || state.isStreaming) return;
-    if (!preset) $("chatInput").value = "";
+    const pictures = preset ? [] : state.pictures;
+    if (!preset) {
+      $("chatInput").value = "";
+      state.pictures = [];
+      renderPictures();
+    }
     await state.ready.catch(() => {}); // never send before the sidebar knows its file
     if (!state.currentSession) {
       await refreshDocument();
       await loadSessions();
     }
 
-    state.currentSession.messages.push({ role: "user", content: text });
+    state.currentSession.messages.push({ role: "user", content: text, images: pictures });
     const liveAssistant = { role: "assistant", content: "", thinking: "", tool_calls: [] };
     state.currentSession.messages.push(liveAssistant);
     $("emptyState").classList.add("hidden");
 
     const container = $("messages");
-    container.appendChild(renderMessageNode({ role: "user", content: text }));
+    container.appendChild(renderMessageNode({ role: "user", content: text, images: pictures }));
 
     const wrap = document.createElement("div");
     wrap.className = "msg msg-assistant";
@@ -1193,12 +1285,17 @@
         body: JSON.stringify({
           session_id: state.currentSession.id,
           message: text,
+          images: pictures,
           host: state.host,
           document_url: window.OfficeJsDriver ? await window.OfficeJsDriver.documentUrl() : "",
         }),
         signal: state.abortCtrl.signal,
       });
-      if (!resp.ok) $("chatInput").value = text; // not received, so let the user send it again
+      if (!resp.ok) { // not received, so let the user send it again
+        $("chatInput").value = text;
+        state.pictures = pictures;
+        renderPictures();
+      }
       if (!resp.ok) throw new Error((await resp.json().catch(() => ({}))).detail || `${resp.status} ${resp.statusText}`);
 
       const reader = resp.body.getReader();
@@ -1275,6 +1372,7 @@
       setStreaming(false);
       state.abortCtrl = null;
     }
+    if (liveAssistant.tool_calls.some((t) => t.name === "remember")) await loadMemory().catch(() => {});
     // The saved chat knows whether the reply finished and which backup belongs to it.
     const saved = await api(`/api/sessions/${state.currentSession.id}`).catch(() => null);
     if (saved && saved.messages.length >= state.currentSession.messages.length && !state.isStreaming) {
@@ -1305,7 +1403,8 @@
       fd.append("file", f);
       try {
         const res = await api("/api/files/upload", { method: "POST", body: fd });
-        toast(`已上傳：${res.path}`);
+        if (isPicture(res.path) && state.activeTab === "chat") attachPicture(res.path);
+        else toast(`已上傳：${res.path}`);
       } catch (err) {
         toast(`上傳失敗：${err.message}`, true);
       }
@@ -1351,6 +1450,35 @@
     } catch (err) {
       toast(err.message, true);
     }
+  }
+
+  // --- Memory ---
+  state.memory = [];
+
+  async function loadMemory(items) {
+    state.memory = items || (await api("/api/memory"));
+    $("memoryList").innerHTML = state.memory.map((n) => `
+      <div class="file-row">
+        <div class="file-meta"><div style="font-size:12px;overflow-wrap:anywhere;">${escHtml(n.text)}</div><div class="file-sub">${escHtml(n.date)}</div></div>
+        <button class="btn-outline" style="color:var(--err);" data-forget="${escHtml(n.id)}">刪</button>
+      </div>`).join("") || `<div class="hint">還沒有記住任何事。</div>`;
+  }
+
+  const forget = async (id) => loadMemory(await api(`/api/memory/${encodeURIComponent(id)}`, { method: "DELETE" }));
+
+  async function addMemory() {
+    const text = $("memoryText").value.trim();
+    if (!text) return;
+    await loadMemory(await postJson("/api/memory", { text }));
+    $("memoryText").value = "";
+  }
+
+  async function exportChat() {
+    $("sessionDropdown").classList.add("hidden");
+    if (!state.currentSession?.messages.length) return toast("這個對話還沒有內容", true);
+    const { path } = await postJson(`/api/sessions/${state.currentSession.id}/export`, {});
+    setTab("files");
+    toast(`已匯出：${path}`);
   }
 
   // --- Templates (Word and PowerPoint) ---
@@ -1426,6 +1554,9 @@
     $("permMode").value = cfg.permission_mode;
     $("cfgInstructions").value = cfg[`instructions_${state.host}`] || "";
     $("cfgCrossApp").checked = !!cfg.cross_app_edit;
+    $("cfgMemory").checked = !!cfg.memory_enabled;
+    $("cfgExcelLog").checked = !!cfg.excel_change_log;
+    $("excelLogSection").classList.toggle("hidden", state.host !== "excel" || state.officeStatus?.active_driver === "officejs");
     $("cfgSpeechModel").value = cfg.speech_model || "";
     $("cfgSpeechUrl").value = cfg.speech_base_url || "";
     $("cfgSpeechKey").value = cfg.speech_api_key || "";
@@ -1553,7 +1684,7 @@
     toast("錄音中，再按一次結束");
   }
 
-  // --- "/" lists the skills ---
+  // --- "/" lists the skills, "@" parts of the file and uploaded files ---
   const slash = { items: [], at: 0 };
 
   function closeSlash() {
@@ -1561,15 +1692,28 @@
     $("slashMenu").classList.add("hidden");
   }
 
+  const loadSkillItems = async () => (await api("/api/skills").catch(() => [])).filter((s) => !s.app || s.app === state.host);
+
+  // Kept for a moment, so typing on does not ask Office again for every letter.
+  async function loadMentions() {
+    if (!(Date.now() - slash.asked < 15000)) {
+      slash.asked = Date.now();
+      slash.mentions = api(`/api/mentions?${new URLSearchParams({ host: state.host, url: state.documentUrl })}`).catch(() => []);
+    }
+    return (await slash.mentions).map((m) => ({ name: m.label, shown: m.label, preview: m.kind, insert: m.insert }));
+  }
+
   async function updateSlash() {
-    const typedNow = () => $("chatInput").value.slice(0, $("chatInput").selectionStart).match(/(?:^|\s)\/([^\s\/]*)$/);
-    const all = typedNow() ? await api("/api/skills").catch(() => []) : [];
+    const typedNow = () => $("chatInput").value.slice(0, $("chatInput").selectionStart).match(/(?:^|\s)([\/@])([^\s\/@]*)$/);
+    const kind = typedNow()?.[1];
+    const all = kind === "/" ? await loadSkillItems() : kind === "@" ? await loadMentions() : [];
     const typed = typedNow(); // it may have changed while loading
+    if (typed?.[1] !== kind) return; // a newer call is on its way
     if (!typed) return closeSlash();
     const chosen = slash.items[slash.at]?.name; // a slow answer must not move the highlight back
-    slash.items = all.filter((s) => s.name.toLowerCase().includes(typed[1].toLowerCase()));
+    slash.items = all.filter((s) => s.name.toLowerCase().includes(typed[2].toLowerCase()));
     slash.at = Math.max(0, slash.items.findIndex((s) => s.name === chosen));
-    if (!all.length) $("slashMenu").innerHTML = `<div class="hint" style="padding:8px 10px;">還沒有技能，可以在 ⚙ 設定裡新增。</div>`;
+    if (!all.length) $("slashMenu").innerHTML = `<div class="hint" style="padding:8px 10px;">${kind === "/" ? "還沒有技能，可以在 ⚙ 設定裡新增。" : "沒有可以指定的內容。"}</div>`;
     else if (!slash.items.length) return closeSlash();
     else renderSlash();
     $("slashMenu").classList.remove("hidden");
@@ -1577,13 +1721,13 @@
 
   function renderSlash() {
     $("slashMenu").innerHTML = slash.items.map((s, i) =>
-      `<button class="${i === slash.at ? "current" : ""}" data-slash="${i}">/${escHtml(s.name)}<small>${escHtml(s.preview)}</small></button>`).join("");
+      `<button class="${i === slash.at ? "current" : ""}" data-slash="${i}">${escHtml(s.shown || `/${s.name}`)}<small>${escHtml(s.preview)}</small></button>`).join("");
     $("slashMenu").querySelector(".current")?.scrollIntoView({ block: "nearest" });
   }
 
   function pickSlash(i) {
     const box = $("chatInput");
-    const before = box.value.slice(0, box.selectionStart).replace(/\/[^\s\/]*$/, `/${slash.items[i].name} `);
+    const before = box.value.slice(0, box.selectionStart).replace(/[\/@][^\s\/@]*$/, () => `${slash.items[i].insert || `/${slash.items[i].name}`} `);
     box.value = before + box.value.slice(box.selectionStart);
     box.selectionStart = box.selectionEnd = before.length;
     closeSlash();
@@ -1638,11 +1782,11 @@
       <div class="file-row">
         <div class="file-meta">
           <div class="file-name">${escHtml(s.name)}</div>
-          <div class="file-sub">${escHtml(s.filename)} • ${fmtBytes(s.size)}</div>
+          <div class="file-sub">${s.builtin ? `內建 • ${escHtml(s.description)}` : `${escHtml(s.filename)} • ${fmtBytes(s.size)}`}</div>
         </div>
         <div class="file-actions">
-          <button class="btn-outline" data-edit-skill="${escHtml(s.name)}">編輯</button>
-          <button class="btn-outline" style="color:var(--err);" data-del-skill="${escHtml(s.name)}">刪</button>
+          <button class="btn-outline" data-edit-skill="${escHtml(s.name)}" title="${s.builtin ? "修改後會存成你自己的版本" : ""}">編輯</button>
+          ${s.builtin ? "" : `<button class="btn-outline" style="color:var(--err);" data-del-skill="${escHtml(s.name)}">刪</button>`}
         </div>
       </div>
     `).join("");
@@ -1744,6 +1888,34 @@
   $("connectorList").onclick = connectorAction;
   $("btnAddConnector").onclick = addConnector;
   $("btnMic").onclick = toggleMic;
+  $("btnExport").onclick = () => exportChat().catch((e) => toast(e.message, true));
+  $("btnAddMemory").onclick = () => addMemory().catch((e) => toast(e.message, true));
+  $("memoryText").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) $("btnAddMemory").click(); });
+  $("memoryList").onclick = (e) => {
+    const id = e.target.dataset.forget;
+    if (id) forget(id).catch((err) => toast(err.message, true));
+  };
+  $("ideas").onclick = (e) => {
+    if (e.target.tagName !== "BUTTON") return;
+    $("chatInput").value = e.target.textContent;
+    $("chatInput").focus();
+  };
+  $("picBar").onclick = (e) => {
+    if (e.target.dataset.pic === undefined) return;
+    state.pictures.splice(Number(e.target.dataset.pic), 1);
+    renderPictures();
+  };
+  $("chatInput").addEventListener("paste", pastePictures);
+  for (const [id, key] of [["cfgMemory", "memory_enabled"], ["cfgExcelLog", "excel_change_log"]]) {
+    $(id).onchange = async (e) => {
+      try {
+        state.config = await postJson("/api/config", { [key]: e.target.checked });
+      } catch (err) {
+        e.target.checked = !e.target.checked;
+        toast(`沒有儲存：${err.message}`, true);
+      }
+    };
+  }
   $("cfgCrossApp").onchange = async (e) => {
     try {
       state.config = await postJson("/api/config", { cross_app_edit: e.target.checked });
@@ -1893,10 +2065,12 @@
   }
   state.ready = (async () => {
     await loadConfig();
+    await loadMemory().catch(() => {});
     await refreshDocument();
     await loadSessions();
     await refreshOfficeStatus();
     loadModels();
+    renderIdeas();
     watchSelection();
     state.pollTimer = setInterval(() => {
       if (state.followMode && !document.hidden && !state.isStreaming) {

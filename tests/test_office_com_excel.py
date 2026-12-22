@@ -13,6 +13,7 @@ import pytest
 from src.com_worker import run_com
 from src.office import excel_analysis as xa
 from src.office import excel_data as xd
+from src.office import excel, excel_log, places
 from src.office.common import get_active_app, get_or_launch_app
 
 
@@ -584,3 +585,37 @@ def test_handlers_match_schemas():
 
 def test_active_app_is_shared(excel_app, book):
     assert run_com(lambda: get_active_app("Excel.Application") is not None)
+
+
+def test_change_log_sheet(book):
+    book.sheet("資料", [["a", 1]])
+    book.do(lambda wb: wb.Worksheets("資料").Activate())
+    assert excel_log.append([("=1+1", "寫入儲存格\n第一行"), ("整理", "排序")], book.name) == 2
+    assert excel_log.append([("再改", "x" * 900)], book.name) == 4
+    rows = book.get(excel_log.SHEET, "A1:C4")
+    assert rows[0] == list(excel_log.HEADERS) and [r[1] for r in rows[1:]] == ["=1+1", "整理", "再改"] and len(rows[3][2]) == 900
+    assert book.do(lambda wb: (wb.ActiveSheet.Name, wb.Worksheets(excel_log.SHEET).Range("B2").HasFormula)) == ("資料", False)
+    assert places.listing("excel", book.name)[-1]["insert"] == "@工作表「AI 修改紀錄」"  # last, so sheet numbers stay the same
+
+
+def test_new_and_copied_sheets_go_after(book):
+    book.sheet("甲", [["a", 1]])
+    book.sheet("乙")
+    names = lambda: book.do(lambda wb: [ws.Name for ws in wb.Worksheets])  # noqa: E731
+    first = names()[0]
+    change = lambda **k: excel.excel_modify_workbook_structure(workbook_name=book.name, **k)["sheet"]  # noqa: E731
+    assert change(action="add", new_name="最後") == "最後"
+    assert change(action="add", new_name="甲後面", after_sheet="甲") == "甲後面"
+    assert change(action="copy", sheet_name="甲", new_name="甲副本") == "甲副本"
+    assert names() == [first, "甲", "甲副本", "甲後面", "乙", "最後"]
+    assert book.get("甲副本", "A1:B1") == [["a", 1]]
+
+
+def test_search_finds_typed_text_results_and_hidden_rows(book):
+    book.sheet("找", [["apple", None], ["Apple pie", None], ["=40+2", None], ["藏起來的apple", None]])
+    book.do(lambda wb: setattr(wb.Worksheets("找").Rows(4), "Hidden", True))
+    cells = lambda q, **k: [m["cell"] for m in excel.excel_search_data(query=q, sheet="找", workbook_name=book.name, **k)["matches"]]  # noqa: E731
+    assert cells("apple") == ["A1", "A2", "A4"]
+    assert cells("apple", match_case=True) == ["A1", "A4"]
+    assert cells("42") == ["A3"] == cells("40+2")
+    assert cells("沒有") == [] and cells("apple", max_results=2) == ["A1", "A2"]

@@ -1,13 +1,16 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import io
 import json
 from typing import Any, AsyncIterator, Awaitable, TypeVar
 
 from openai import AsyncOpenAI, BadRequestError
+from PIL import Image, ImageOps
 
-from . import backup, connectors, deck
-from .config import AppConfig, load_config
+from . import assistant_tools, backup, connectors, deck
+from .config import UPLOADS_DIR, AppConfig, load_config, safe_resolve_path
 from .context import (
     SUMMARY_PROMPT,
     api_message,
@@ -20,8 +23,9 @@ from .context import (
     transcript_chunks,
 )
 from .driver import effective_driver, get_unified_office_status
-from .office import templates
-from .permissions import approval, changes_file
+from .office import excel_log, templates
+from .office_js_bridge import host_for_tool
+from .permissions import approval, changes_file, describe
 from .prompts import build_system_prompt
 from .scope import bind_tool_call, describe_scope, other_file, scope_status, tools_for_host
 from .storage import list_skills, save_session
@@ -119,10 +123,39 @@ async def _back_up_other(session_id: str, record: dict[str, Any], app: str, file
         record["backup_error"] = str(exc)[:200] or type(exc).__name__
 
 
+def _image_block(path: str) -> dict[str, Any]:
+    """An uploaded picture for the model, scaled down: phone photos would fill a small context."""
+    file = safe_resolve_path(path, base_dirs=(UPLOADS_DIR,), must_exist=True)
+    with Image.open(file) as original:
+        image = ImageOps.exif_transpose(original).convert("RGBA")
+    image.thumbnail((1600, 1600))
+    flat = Image.new("RGB", image.size, "white")
+    flat.paste(image, mask=image.getchannel("A"))
+    out = io.BytesIO()
+    flat.save(out, "JPEG", quality=88)
+    return {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(out.getvalue()).decode()}}
+
+
+async def _log_excel_changes(session: dict[str, Any], record: dict[str, Any], request: str) -> None:
+    """One row per change of this reply in the workbook's own log sheet, when the user wants that."""
+    doc = session.get("doc") or {}
+    rows = []
+    for tc in record["tool_calls"]:
+        name, args = tc["name"], tc["arguments"]
+        if tc["is_error"] or host_for_tool(name, args) != "excel":  # refused, failed or another app's
+            continue
+        if backup.edits_document(name, bind_tool_call(name, args, "excel", doc), "excel", doc):
+            card = describe(name, args)
+            rows.append((request, "\n".join([card["title"], *card["lines"]])))
+    if rows:
+        await asyncio.to_thread(excel_log.append, rows, doc.get("path") or doc.get("name"))
+
+
 async def run_agent_turn(
     session: dict[str, Any],
     user_message: str,
     config: AppConfig | None = None,
+    images: list[str] | None = None,
 ) -> AsyncIterator[str]:
     cfg = config or load_config()
     session_id = session["id"]
@@ -147,13 +180,14 @@ async def run_agent_turn(
 
     try:
         messages = session.setdefault("messages", [])
-        messages.append({"role": "user", "content": user_message})
+        messages.append({"role": "user", "content": user_message, **({"images": images} if images else {})})
         if session.get("name") in ("New Chat", "", None):
             session["name"] = user_message.strip().replace("\n", " ")[:36] or "New Chat"
         session.pop("undo_restore", None)
         asked = len(messages)
         messages.append(record)
         save_session(session)
+        picture_blocks = [await asyncio.to_thread(_image_block, p) for p in images or []]
 
         try:
             office_status = await get_unified_office_status(cfg)
@@ -162,11 +196,13 @@ async def run_agent_turn(
         if host:
             office_status = scope_status(office_status, host, doc, cfg.cross_app_edit)
         system_prompt = build_system_prompt(
-            list_skills(),
+            [s for s in list_skills() if not host or s["app"] in ("", host)],
             office_status,
             list_files("all").get("files", []),
             getattr(cfg, f"instructions_{host}", "") if host else "",
             templates.listing(None if cfg.cross_app_edit else host) if effective_driver(cfg) == "com" else [],
+            assistant_tools.notes() if cfg.memory_enabled else [],
+            user_message,
         )
         if host:
             system_prompt += "\n\n" + describe_scope(host, doc, cfg.cross_app_edit)
@@ -187,7 +223,10 @@ async def run_agent_turn(
                     + summary["text"]
                 )
             kept = messages[summary["upto"] if summary else 0 : asked]
-            return [{"role": "system", "content": system}, *map(api_message, kept)]
+            out = [{"role": "system", "content": system}, *map(api_message, kept)]
+            if picture_blocks:  # only with the message they came with; later messages just name the files
+                out[-1]["content"] = [{"type": "text", "text": out[-1]["content"]}, *picture_blocks]
+            return out
 
         def size(msgs: list[dict[str, Any]]) -> int:
             return tools_size + sum(map(message_tokens, msgs))
@@ -251,7 +290,8 @@ async def run_agent_turn(
                     for option in ("reasoning_effort", "stream_options"):
                         if option in err_txt and kwargs.pop(option, None) is not None:
                             retried = True
-                    if ("image" in err_txt or "vision" in err_txt or "content" in err_txt) and _strip_image_messages(steps):
+                    if ("image" in err_txt or "vision" in err_txt or "content" in err_txt) and _strip_image_messages(past + steps):
+                        picture_blocks.clear()
                         yield _sse("thinking", {"delta": "\n[Note: selected chat model rejected image input; continuing text-only.]\n"})
                         retried = True
                     if not retried:
@@ -384,6 +424,12 @@ async def run_agent_turn(
                     save_session(session)
                     if connectors.owner(tool_name):
                         res = await _unless_stopped(connectors.call(tool_name, bound_args), stop_event)
+                    elif tool_name in assistant_tools.HANDLERS:
+                        try:
+                            result = assistant_tools.HANDLERS[tool_name](**bound_args)
+                            res = {"text": json.dumps(result, ensure_ascii=False), "images": [], "is_error": False}
+                        except (TypeError, ValueError, OSError) as exc:
+                            res = tool_error(str(exc))
                     elif tool_name == "ppt_build_slides":
                         yield _sse("notice", {"message": f"正在同時製作 {len(bound_args.get('slides') or [])} 張投影片…"})
                         try:
@@ -455,6 +501,12 @@ async def run_agent_turn(
         save_session(session)
         if _ACTIVE_STOPS.get(session_id) is stop_event:
             del _ACTIVE_STOPS[session_id]
+
+    if host == "excel" and cfg.excel_change_log and effective_driver(cfg) == "com":
+        try:
+            await _log_excel_changes(session, record, user_message)
+        except Exception as exc:
+            yield _sse("notice", {"message": f"修改紀錄沒有寫入：{exc}"[:200]})
 
     yield _sse(
         "usage",

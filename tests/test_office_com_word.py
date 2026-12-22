@@ -11,7 +11,7 @@ from PIL import Image
 
 from src import config, tool_registry
 from src.com_worker import run_com
-from src.office import selection, templates, word, word_refs, word_review
+from src.office import places, selection, templates, word, word_refs, word_review
 from src.office.common import get_or_launch_app
 
 pytest.importorskip("win32com.client")
@@ -791,7 +791,10 @@ def school(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("file", ["學校.dotx", "學校.docx"])
-def test_apply_template(new_doc, school, file):
+def test_apply_template(new_doc, school, file, monkeypatch):
+    opened = []
+    copy = templates._copy_headers
+    monkeypatch.setattr(templates, "_copy_headers", lambda doc, tpl: (opened.append((tpl.ReadOnly, tpl.Windows(1).Visible)), copy(doc, tpl)))
     name = new_doc("標題", "內文一", "內文二")
 
     def prepare(d):
@@ -817,6 +820,7 @@ def test_apply_template(new_doc, school, file):
     assert parts == ("學校頁首\r", "學校頁尾\r", 1)
     templates.word_apply_template(file, header_footer=True, doc_name=name)  # twice must not double the logo
     assert on(name, lambda d: d.Sections(1).Headers(1).Shapes.Count) == 1
+    assert opened == [(True, False)] * 2  # never editable or on screen
 
 
 def test_landscape_pages_stay_landscape(new_doc, school):
@@ -839,3 +843,10 @@ def test_new_document_from_template(new_doc, school):
     new_doc.names.append(name)
     assert on(name, lambda d: (d.Path, d.Content.Text)) == ("", "範本說明\r")
     assert (school / "學校.dotx").read_bytes() == before
+
+
+def test_headings_for_mentions(new_doc):
+    name = new_doc("第一章", "內文", "方法")
+    for i in (1, 3):
+        on(name, lambda d, i=i: setattr(d.Paragraphs(i), "Style", d.Styles(-2)))
+    assert [p["insert"] for p in places.listing("word", name)] == ["@標題「第一章」", "@標題「方法」"]

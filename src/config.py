@@ -94,6 +94,8 @@ class AppConfig:
     port: int = 8765
     follow_mode: bool = True
     check_updates: bool = True
+    memory_enabled: bool = True
+    excel_change_log: bool = False
     theme: str = "dark"
 
     def effective_ocr_base_url(self) -> str:
@@ -154,6 +156,8 @@ _ENV_MAP = {
     "host": "HOST",
     "port": "PORT",
     "check_updates": "CHECK_UPDATES",
+    "memory_enabled": "MEMORY_ENABLED",
+    "excel_change_log": "EXCEL_CHANGE_LOG",
 }
 
 
@@ -198,7 +202,7 @@ def _set_typed(cfg: AppConfig, key: str, value: Any) -> None:
         u = str(value).strip().lower()
         if u in ("auto", "true", "false"):
             cfg.use_https = u
-    elif key in ("allow_raw_com_exec", "follow_mode", "cross_app_edit", "check_updates"):
+    elif key in ("allow_raw_com_exec", "follow_mode", "cross_app_edit", "check_updates", "memory_enabled", "excel_change_log"):
         setattr(cfg, key, _parse_bool(value, getattr(cfg, key)))
     elif key == "permission_mode":
         m = str(value).strip().lower()

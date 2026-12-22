@@ -7,7 +7,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from .config import SESSIONS_DIR, SKILLS_DIR, ensure_dirs
+from . import config
+from .config import BUNDLED_SKILLS_DIR, SESSIONS_DIR, SKILLS_DIR, ensure_dirs
 
 _SAFE_NAME_RE = re.compile(r"[^a-zA-Z0-9_\-\u4e00-\u9fff]+")
 
@@ -103,6 +104,21 @@ def clear_session(session_id: str) -> dict[str, Any]:
     return save_session(session)
 
 
+def export_session(session: dict[str, Any]) -> str:
+    """Write a chat as Markdown to workspace/ and return its path."""
+    file = (session.get("doc") or {}).get("name", "")
+    lines = [f"# {session['name']}", "", f"檔案：{file or '（沒有）'}　匯出時間：{datetime.now():%Y-%m-%d %H:%M}", ""]
+    for m in session["messages"]:
+        lines += ["## " + ("我" if m["role"] == "user" else "AI") + ("（已復原）" if m.get("reverted") else ""), "", m.get("content") or "", ""]
+        lines += [f"（圖片：{p}）" for p in m.get("images", []) if m["role"] == "user"]
+        if tools := m.get("tool_calls"):
+            lines += ["執行的步驟：", *(f"- {'失敗：' if t.get('is_error') else ''}{t['name']}" for t in tools), ""]
+    stem = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', "-", session["name"]).strip(" .-")[:40] or "對話"
+    path = config.WORKSPACE_DIR / f"對話_{stem}_{datetime.now():%Y%m%d-%H%M%S}.md"
+    path.write_text("\n".join(lines), encoding="utf-8")
+    return f"workspace/{path.name}"
+
+
 def _sanitize_skill_name(name: str) -> str:
     raw = name.strip()
     if raw.lower().endswith(".md"):
@@ -125,7 +141,19 @@ def _resolve_skill_file(name: str) -> Path:
     return direct
 
 
+def _parse_skill(content: str) -> dict[str, Any]:
+    """A `description` in the front matter means: list only that, and read the rest when needed.
+    Skills without one are always in force, as before."""
+    match = re.match(r"\ufeff?---\s*\n(.*?)\n---\s*\n?(.*)", content, re.DOTALL)
+    meta = dict(re.findall(r"^(\w+):\s*(.*?)\s*$", match[1], re.MULTILINE)) if match else {}
+    body = match[2].strip() if match else content
+    description = meta.get("description", "").strip("\"'")
+    return {"description": description, "app": meta.get("app", ""), "body": body, "content": content,
+            "preview": description or body[:160].replace("\n", " ").strip()}
+
+
 def list_skills() -> list[dict[str, Any]]:
+    """The user's skills, then the built-in ones they have not replaced with one of the same name."""
     ensure_dirs()
     seen: set[str] = set()
     skills: list[dict[str, Any]] = []
@@ -139,8 +167,8 @@ def list_skills() -> list[dict[str, Any]]:
                 "name": name,
                 "filename": p.name,
                 "size": p.stat().st_size,
-                "preview": content[:160].replace("\n", " ").strip(),
-                "content": content,
+                "builtin": False,
+                **_parse_skill(content),
             }
         )
 
@@ -150,15 +178,22 @@ def list_skills() -> list[dict[str, Any]]:
         skill_md = sub / "SKILL.md"
         if skill_md.exists() and sub.name not in seen:
             content = skill_md.read_text(encoding="utf-8", errors="replace")
+            seen.add(sub.name)
             skills.append(
                 {
                     "name": sub.name,
                     "filename": f"{sub.name}/SKILL.md",
                     "size": skill_md.stat().st_size,
-                    "preview": content[:160].replace("\n", " ").strip(),
-                    "content": content,
+                    "builtin": False,
+                    **_parse_skill(content),
                 }
             )
+
+    for p in sorted((BUNDLED_SKILLS_DIR / "builtin").glob("*.md")):
+        if p.stem not in seen:
+            content = p.read_text(encoding="utf-8")
+            size = p.stat().st_size
+            skills.append({"name": p.stem, "filename": p.name, "size": size, "builtin": True, **_parse_skill(content)})
     return skills
 
 

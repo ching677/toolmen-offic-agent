@@ -13,7 +13,7 @@ from src import config
 from src.com_worker import run_com
 from src.config import UPLOADS_DIR
 from src.office import ppt_design as ppt
-from src.office import selection, templates
+from src.office import places, ppt_icons, selection, templates
 from src.office.common import get_active_app, get_or_launch_app
 
 TITLE_SLIDE, TITLE_AND_CONTENT, TWO_CONTENT, TITLE_ONLY, PICTURE = 0, 1, 3, 5, 8  # PowerPoint's built-in template
@@ -544,3 +544,29 @@ def test_apply_template_and_new_file(deck, slide, tmp_path, monkeypatch):
         return path, accent
 
     assert run_com(close) == ("", 0x0000C8)
+
+
+def test_slides_for_mentions(deck, slide):
+    assert {"label": f"第 {slide + 1} 張 測試標題", "insert": f"@第 {slide + 1} 張投影片", "kind": "投影片"} in places.listing("powerpoint", deck[1])
+
+
+def test_icon_from_the_icon_service(deck, slide):
+    """Uses the internet."""
+    out = ppt_icons.ppt_add_icon(slide, "rocket", 100, 200, size=72, color="#C00000", pres_name=deck[1])
+    assert out["icon"].startswith("rocket-") and out["format"] == "svg" and out["other_icons"] == []
+    shape = _on(deck, slide, lambda s: [(sh.Left, sh.Top, sh.Width, sh.Height, sh.AlternativeText) for sh in s.Shapes][int(out["shape_path"])])
+    assert shape == (100, 200, 72, 72, "rocket")
+    assert ppt_icons.search("chart", "filled")[0].startswith("chart-")
+    people = ppt_icons.ppt_add_icon(slide, "people", 200, 200, style="filled", pres_name=deck[1])
+    assert people["icon"].startswith("people-") and len(people["other_icons"]) == 8
+    ppt_icons.ppt_add_icon(slide, people["other_icons"][0], 300, 200, pres_name=deck[1])
+    with pytest.raises(ValueError, match="No icon found"):
+        ppt_icons.ppt_add_icon(slide, "qzxqzx", 0, 0, pres_name=deck[1])
+    assert not list((config.DATA_DIR / "icons").iterdir())
+
+
+def test_icon_falls_back_to_png(deck, slide, tmp_path):
+    good, bad = tmp_path / "i.png", tmp_path / "missing.svg"
+    Image.new("RGBA", (40, 40), (0, 0, 0, 0)).save(good)
+    out = run_com(ppt_icons._insert_sync, [str(bad), str(good)], "x", "x", slide, (0, 0, 40, 40), deck[1])
+    assert out["format"] == "png"

@@ -58,7 +58,8 @@ def is_context_error(exc: Exception) -> bool:
 def api_message(m: dict[str, Any]) -> dict[str, Any]:
     """A stored message as the model sees it. Tool activity becomes text, valid for every provider."""
     if m.get("role") == "user":
-        return {"role": "user", "content": m.get("content", "")}
+        seen = "".join(f"\n[Image attached: {p}. To look at it again: pdf_to_images]" for p in m.get("images", []))
+        return {"role": "user", "content": m.get("content", "") + seen}
     parts = [m["content"]] if m.get("content") else []
     lines = []
     for tc in m.get("tool_calls", []):

@@ -78,6 +78,8 @@ def approval(
         card = {"title": f"使用「{label}」：{tool}", "lines": describe(name, args)["lines"], "always": f"這個對話都允許用「{label}」"}
         return None if key in allowed else {**card, "risk": None, "key": key}
     reason, card = risk(name, args), describe(name, args)
+    if name == "save_skill":  # it steers later chats, so the user reads it first
+        return {**card, "risk": "之後的對話都可以用這個技能，請先看過內容", "key": name}
     other = other_file(name, args, host) if changes_file(name, args) else None
     if other:
         app, file = other
@@ -130,6 +132,8 @@ _LABELS = {
     "ppt_connect": "加入連接線",
     "ppt_arrange": "排列物件",
     "ppt_diagram": "加入圖解",
+    "ppt_add_icon": "加入圖示",
+    "save_skill": "存成技能",
     "excel_set_cell_range": "寫入儲存格",
     "excel_clear_range": "清除儲存格",
     "excel_copy_to": "複製範圍",

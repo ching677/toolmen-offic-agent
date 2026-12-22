@@ -15,7 +15,7 @@ from openai import AsyncOpenAI
 from pydantic import BaseModel
 from starlette.routing import Route
 
-from . import __version__, backup, connectors, goto
+from . import __version__, assistant_tools, backup, connectors, goto
 from .agent import answer_approval, is_running, request_stop, run_agent_turn
 from .config import (
     SCREENSHOTS_DIR,
@@ -30,7 +30,7 @@ from .config import (
 )
 from .driver import get_unified_office_status
 from .mcp_mount import mcp_asgi_app, mcp_lifespan
-from .office import selection, templates, word_review
+from .office import places, selection, templates, word_review
 from .office_js_bridge import office_js_bridge
 from .scope import HOST_LABELS, resolve_document, same_document
 from .storage import (
@@ -38,6 +38,7 @@ from .storage import (
     create_session,
     delete_session,
     delete_skill,
+    export_session,
     get_session,
     list_sessions,
     list_skills,
@@ -48,6 +49,7 @@ from .tool_registry import execute_tool_async
 from .tools_common import list_files
 
 ensure_dirs()
+MAX_IMAGES = 4
 MAX_AUDIO = 25 * 1024 * 1024  # the usual limit of transcription servers
 
 
@@ -125,6 +127,7 @@ app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 class ChatRequest(BaseModel):
     session_id: str | None = None
     message: str
+    images: list[str] = []  # files in uploads/ to show the model
     host: str | None = None
     document_url: str = ""
 
@@ -176,6 +179,10 @@ class SelectionRequest(BaseModel):
 class TemplateRequest(BaseModel):
     host: Literal["word", "powerpoint"]
     name: str
+
+
+class MemoryRequest(BaseModel):
+    text: str
 
 
 class RevisionRequest(BaseModel):
@@ -272,6 +279,18 @@ async def api_office_goto(body: GotoRequest) -> dict[str, Any]:
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"無法跳到這個位置：{exc}") from exc
     return {"ok": True}
+
+
+@app.get("/api/mentions")
+async def api_mentions(host: Literal["word", "powerpoint", "excel"], url: str = Query("")) -> list[dict[str, str]]:
+    """What "@" offers: parts of the open file, then uploaded and generated files."""
+    files = [{"label": f["path"], "insert": f"@{f['path']}", "kind": "檔案"} for f in list_files("all")["files"][:200]]
+    try:
+        doc = await _document(host, url)
+        parts = await asyncio.to_thread(places.listing, host, (doc["path"] or doc["name"]) if doc else None)
+    except Exception:  # Office is busy or closed, or this is a Mac: files still work
+        parts = []
+    return parts + files
 
 
 @app.post("/api/office/selection")
@@ -483,6 +502,16 @@ async def api_restore(session_id: str, body: RestoreRequest) -> dict[str, Any]:
     return {**result, "session": session}
 
 
+@app.post("/api/sessions/{session_id}/export")
+async def api_export_session(session_id: str) -> dict[str, str]:
+    """Write the chat to workspace/ as Markdown. Office's sidebars cannot always download files."""
+    try:
+        session = get_session(session_id)
+    except (FileNotFoundError, ValueError) as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {"path": export_session(session)}
+
+
 @app.post("/api/sessions/{session_id}/move")
 async def api_move_session(session_id: str, body: SessionMoveRequest) -> dict[str, Any]:
     """Attach a chat to the file a sidebar is in, e.g. after that file was renamed or moved."""
@@ -524,7 +553,7 @@ async def api_chat(body: ChatRequest) -> StreamingResponse:
 
     cfg = load_config()
     return StreamingResponse(
-        run_agent_turn(session, body.message, cfg),
+        run_agent_turn(session, body.message, cfg, body.images[:MAX_IMAGES]),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",
@@ -583,6 +612,27 @@ async def api_delete_file(path: str = Query(...)) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     target.unlink()
     return {"deleted": True, "path": path}
+
+
+# --- Memory ---
+@app.get("/api/memory")
+async def api_memory() -> list[dict[str, str]]:
+    return assistant_tools.notes()
+
+
+@app.post("/api/memory")
+async def api_add_memory(body: MemoryRequest) -> list[dict[str, str]]:
+    try:
+        assistant_tools.remember(body.text)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"沒有儲存：請控制在 {assistant_tools.MAX_NOTE_CHARS} 字、{assistant_tools.MAX_NOTES} 則以內") from exc
+    return assistant_tools.notes()
+
+
+@app.delete("/api/memory/{note_id}")
+async def api_forget(note_id: str) -> list[dict[str, str]]:
+    assistant_tools.forget(note_id)
+    return assistant_tools.notes()
 
 
 # --- Templates ---
