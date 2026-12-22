@@ -365,7 +365,7 @@ def test_server_runner_restarts_and_serves_real_websocket(tmp_path, monkeypatch)
     # TestClient bypasses uvicorn, so it cannot notice a missing websocket library.
     from websockets.sync.client import connect
 
-    monkeypatch.setattr(tray, "URL_FILE", tmp_path / "url")
+    monkeypatch.setattr(tray, "url_file", lambda _port: tmp_path / "url")
     runner = tray.ServerRunner("127.0.0.1", _free_port())
     try:
         for _ in range(2):
@@ -386,7 +386,7 @@ def test_server_runner_restarts_and_serves_real_websocket(tmp_path, monkeypatch)
 
 @pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
 def test_server_runner_reports_busy_port(tmp_path, monkeypatch):
-    monkeypatch.setattr(tray, "URL_FILE", tmp_path / "url")
+    monkeypatch.setattr(tray, "url_file", lambda _port: tmp_path / "url")
     with socket.socket() as busy:
         busy.bind(("127.0.0.1", 0))
         busy.listen()

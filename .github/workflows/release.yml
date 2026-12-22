@@ -1,0 +1,20 @@
+# Push a tag such as v1.2.0 to build the exe and publish it under Releases.
+name: release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install uv
+      - run: uv sync --locked --extra dev
+      - run: uv run pytest tests/test_unit.py tests/test_scope.py -q
+      - run: uv run pyinstaller --noconfirm ToolmenOfficeAgent.spec
+      - run: gh release create ${{ github.ref_name }} dist/ToolmenOfficeAgent-win.exe --title ${{ github.ref_name }} --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}

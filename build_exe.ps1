@@ -1,4 +1,4 @@
-# Builds dist\ToolmenOfficeAgent\ToolmenOfficeAgent.exe and a clean zip to hand out.
+# Builds dist\ToolmenOfficeAgent\ToolmenOfficeAgent.exe (own use) and dist\ToolmenOfficeAgent-win.exe (to hand out).
 param([switch]$CreateShortcut)
 
 $ErrorActionPreference = "Stop"
@@ -7,7 +7,7 @@ Set-Location $PSScriptRoot
 $staged = "build\package\ToolmenOfficeAgent"
 $outDir = Join-Path $PSScriptRoot "dist\ToolmenOfficeAgent"
 $exe = Join-Path $outDir "ToolmenOfficeAgent.exe"
-$zip = Join-Path $PSScriptRoot "dist\ToolmenOfficeAgent-win.zip"
+$single = Join-Path $PSScriptRoot "dist\ToolmenOfficeAgent-win.exe"
 
 if (Get-Process ToolmenOfficeAgent -ErrorAction SilentlyContinue) {
   throw "ToolmenOfficeAgent.exe is running. Quit it from the tray icon first."
@@ -19,11 +19,8 @@ uv run pyinstaller --noconfirm --distpath build\package ToolmenOfficeAgent.spec
 if ($LASTEXITCODE) { throw "PyInstaller failed" }
 Copy-Item manifests $staged -Recurse
 
-# Zip the fresh build, never dist\ToolmenOfficeAgent: once used, that folder holds your API key and files.
 New-Item -ItemType Directory -Force $outDir | Out-Null
-if (Test-Path $zip) { Remove-Item $zip }
-& "$env:SystemRoot\System32\tar.exe" -a -c -f $zip -C build\package ToolmenOfficeAgent
-if ($LASTEXITCODE) { throw "Creating the zip failed" }
+Copy-Item build\package\ToolmenOfficeAgent-win.exe $single -Force
 
 # Replace only program files, so data\, uploads\, workspace\, skills\ and .env survive a rebuild.
 foreach ($name in "_internal", "manifests", "ToolmenOfficeAgent.exe") {
@@ -41,4 +38,4 @@ if ($CreateShortcut) {
   Write-Host "Shortcut:   $lnk"
 }
 Write-Host "Run:        $exe" -ForegroundColor Green
-Write-Host "Distribute: $zip" -ForegroundColor Green
+Write-Host "Distribute: $single" -ForegroundColor Green

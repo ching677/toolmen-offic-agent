@@ -15,9 +15,12 @@ if IS_FROZEN:
     if sys.platform == "darwin":
         # Writing inside a .app breaks its signature, and macOS may run it from a read-only copy.
         ROOT_DIR = Path.home() / "Library" / "Application Support" / "ToolmenOfficeAgent"
+    elif Path(sys.executable).resolve().parent in Path(sys._MEIPASS).resolve().parents:
+        ROOT_DIR = Path(sys.executable).resolve().parent  # folder build: keep data next to the exe
     else:
-        ROOT_DIR = Path(sys.executable).resolve().parent
-    BUNDLE_DIR = Path(getattr(sys, "_MEIPASS", ROOT_DIR))
+        # Single-file build: it unpacks to a temp folder and may be run from Downloads.
+        ROOT_DIR = Path(os.environ["LOCALAPPDATA"]) / "ToolmenOfficeAgent"
+    BUNDLE_DIR = Path(sys._MEIPASS)
 else:
     ROOT_DIR = Path(__file__).resolve().parent.parent
     BUNDLE_DIR = ROOT_DIR

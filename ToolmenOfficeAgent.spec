@@ -9,6 +9,7 @@ a = Analysis(
     datas=[
         ("static", "static"),
         ("skills", "skills"),
+        ("manifests", "manifests"),
         (".env.example", "."),
         *collect_data_files("docx"),
         *collect_data_files("pptx"),
@@ -28,6 +29,19 @@ exe = EXE(
     icon="static/assets/app.ico" if sys.platform == "win32" else None,
 )
 coll = COLLECT(exe, a.binaries, a.datas, upx=False, name="ToolmenOfficeAgent")
+
+if sys.platform == "win32":
+    # One file to download from GitHub. It starts slower than the folder build because it unpacks first.
+    EXE(
+        pyz,
+        a.scripts,
+        a.binaries,
+        a.datas,
+        name="ToolmenOfficeAgent-win",
+        console=False,
+        upx=False,
+        icon="static/assets/app.ico",
+    )
 
 if sys.platform == "darwin":
     app = BUNDLE(

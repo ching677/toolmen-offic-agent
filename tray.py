@@ -8,12 +8,14 @@ import json
 import logging
 import logging.handlers
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 import webbrowser
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
 
@@ -21,8 +23,10 @@ import uvicorn
 from PIL import Image
 
 from src.config import (
+    BUNDLE_DIR,
     DATA_DIR,
     IS_FROZEN,
+    ROOT_DIR,
     STATIC_DIR,
     UPLOADS_DIR,
     WORKSPACE_DIR,
@@ -35,9 +39,8 @@ from src.config import (
 APP_NAME = "Toolmen Office Agent"
 AUTOSTART_NAME = "ToolmenOfficeAgent"
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+SIDEBAR_KEY = r"Software\Microsoft\Office\16.0\WEF\Developer"
 LOG_FILE = DATA_DIR / "app.log"
-# Lets a second launch open the URL that is really in use, even from another copy of the app.
-URL_FILE = Path(tempfile.gettempdir()) / "ToolmenOfficeAgent.url"
 
 log = logging.getLogger("tray")
 _mutex_handle: Any = None
@@ -73,13 +76,18 @@ def build_mcp_json(base_url: str) -> str:
     return json.dumps({"mcpServers": {"toolmen-offic-agent": server}}, indent=2)
 
 
-def is_first_instance() -> bool:
+def url_file(port: int) -> Path:
+    """Lets a second launch open the URL that is really in use, even from another copy of the app."""
+    return Path(tempfile.gettempdir()) / f"ToolmenOfficeAgent-{port}.url"
+
+
+def is_first_instance(port: int) -> bool:
     global _mutex_handle
     if sys.platform != "win32":
         return True  # macOS already refuses to open the same .app twice
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.CreateMutexW.restype = ctypes.c_void_p
-    _mutex_handle = kernel32.CreateMutexW(None, False, r"Local\ToolmenOfficeAgentSingleInstance")
+    _mutex_handle = kernel32.CreateMutexW(None, False, rf"Local\ToolmenOfficeAgent-{port}")
     return ctypes.get_last_error() != 183  # ERROR_ALREADY_EXISTS
 
 
@@ -147,6 +155,19 @@ def set_autostart(enabled: bool) -> None:
                 pass
 
 
+def register_sidebar() -> None:
+    """Tell Word, PowerPoint and Excel where the sidebar manifests are."""
+    import winreg
+
+    folder = ROOT_DIR / "manifests"
+    if BUNDLE_DIR != ROOT_DIR:
+        shutil.copytree(BUNDLE_DIR / "manifests", folder, dirs_exist_ok=True)
+    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, SIDEBAR_KEY) as key:
+        for manifest in folder.glob("*.xml"):
+            addin_id = ET.parse(manifest).getroot().findtext("{*}Id")
+            winreg.SetValueEx(key, addin_id, 0, winreg.REG_SZ, str(manifest))
+
+
 class ServerRunner:
     """Runs uvicorn in a thread so the tray can restart it in HTTP or HTTPS mode."""
 
@@ -155,6 +176,7 @@ class ServerRunner:
         self._port = port
         self._server: uvicorn.Server | None = None
         self._thread: threading.Thread | None = None
+        self._url_file: Path | None = None
         self.base_url = ""
         self.is_https = False
 
@@ -194,7 +216,8 @@ class ServerRunner:
         self._server, self._thread = server, thread
         self.is_https = bool(cert and key)
         self.base_url = build_base_url(host, port, self.is_https)
-        URL_FILE.write_text(self.base_url, encoding="utf-8")
+        self._url_file = url_file(port)
+        self._url_file.write_text(self.base_url, encoding="utf-8")
         log.info("Serving %s (MCP: %s/mcp)", self.base_url, self.base_url)
 
     def stop(self) -> None:
@@ -202,7 +225,8 @@ class ServerRunner:
             self._server.should_exit = True
             self._thread.join(timeout=10)
         self._server = self._thread = None
-        URL_FILE.unlink(missing_ok=True)
+        if self._url_file:
+            self._url_file.unlink(missing_ok=True)
 
     def switch(self, https: bool) -> None:
         mode = "true" if https else "false"
@@ -242,6 +266,14 @@ def build_menu(runner: ServerRunner) -> Any:
             runner.switch(https)
         return f"目前網址：{runner.base_url}"
 
+    def install_sidebar() -> str:
+        try:
+            switch(True)
+        except FileNotFoundError:
+            return "請先安裝 Node.js，再執行：npx office-addin-dev-certs install，完成後重試"
+        register_sidebar()
+        return "側邊欄已安裝。請重開 Office，到「插入 → 我的增益集」選擇 Toolmen Office Agent"
+
     def toggle_autostart() -> str:
         enable = not is_autostart_enabled()
         set_autostart(enable)
@@ -265,6 +297,8 @@ def build_menu(runner: ServerRunner) -> Any:
             checked=lambda _: not runner.is_https,
             radio=True,
         ),
+        Menu.SEPARATOR,
+        MenuItem("安裝 Office 側邊欄", action(install_sidebar), visible=sys.platform == "win32"),
         Menu.SEPARATOR,
         MenuItem("開啟 uploads 資料夾", action(lambda: open_path(UPLOADS_DIR))),
         MenuItem("開啟 workspace 資料夾", action(lambda: open_path(WORKSPACE_DIR))),
@@ -290,9 +324,10 @@ def main() -> None:
     mode.add_argument("--http", action="store_const", const="false", dest="use_https")
     args = parser.parse_args()
 
-    if not is_first_instance():
-        if not args.no_browser and URL_FILE.exists():
-            webbrowser.open(URL_FILE.read_text(encoding="utf-8"))
+    port = args.port or load_config().port
+    if not is_first_instance(port):
+        if not args.no_browser and url_file(port).exists():
+            webbrowser.open(url_file(port).read_text(encoding="utf-8"))
         return
 
     runner = ServerRunner(args.host, args.port)
