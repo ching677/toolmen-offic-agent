@@ -62,10 +62,12 @@
 
   /* Header */
   .topbar { display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--border); background: var(--bg-2); padding: 0 8px; gap: 6px; min-height: 40px; }
-  .tabs { display: flex; align-items: center; gap: 2px; min-width: 0; }
-  .tab-btn { padding: 9px 10px; border-radius: 0; border-bottom: 2px solid transparent; color: var(--text-muted); font-weight: 600; font-size: 12px; display: flex; align-items: center; gap: 5px; white-space: nowrap; }
+  .tabs { display: flex; align-items: center; gap: 2px; min-width: 0; flex: 1; }
+  .tab-btn { padding: 9px 10px; border-radius: 0; border-bottom: 2px solid transparent; color: var(--text-muted); font-weight: 600; font-size: 12px; display: flex; align-items: center; gap: 5px; white-space: nowrap; flex-shrink: 0; }
   .tab-btn.active { color: var(--text); border-bottom-color: var(--accent); }
-  .session-wrap { position: relative; }
+  .session-wrap { position: relative; min-width: 0; }
+  #tabChat { max-width: 100%; }
+  #currentSessionLabel { max-width: 110px; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .dropdown { position: absolute; top: 100%; left: 0; margin-top: 2px; width: 250px; background: var(--bg-2); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 12px 28px rgba(0,0,0,.35); z-index: 40; overflow: hidden; }
   .dropdown-item { width: 100%; text-align: left; padding: 8px 11px; border-radius: 0; display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 12px; }
   .dropdown-item.current { background: var(--accent-dim); color: var(--accent); }
@@ -76,10 +78,17 @@
   .pill { font-size: 11px; padding: 3px 8px; border-radius: 999px; border: 1px solid var(--border); background: var(--bg-3); color: var(--text-2); }
   .pill.on { border-color: var(--warn); color: var(--warn); background: rgba(251,191,36,.12); }
 
+  /* Office sidebars are narrow: keep the icons, drop the words */
+  @media (max-width: 480px) {
+    .tab-text { display: none; }
+    .tab-btn { padding: 9px 7px; }
+  }
+
   /* Office status bar */
   .status-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; padding: 6px 10px; border-bottom: 1px solid var(--border); background: var(--bg-2); font-size: 11px; color: var(--text-2); }
-  .badges { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-  .badge { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 999px; background: var(--bg-3); border: 1px solid var(--border); max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .badges { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; min-width: 0; flex: 1; }
+  .status-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+  .badge { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 999px; background: var(--bg-3); border: 1px solid var(--border); max-width: min(240px, 100%); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-muted); flex-shrink: 0; }
   .dot.ok { background: var(--ok); }
   .sel-preview { font-family: var(--mono); color: var(--text-muted); font-size: 10px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -163,7 +172,7 @@
       <div class="session-wrap" id="sessionWrap">
         <button class="tab-btn active" id="tabChat">
           <span>💬</span>
-          <span id="currentSessionLabel" style="max-width:110px;overflow:hidden;text-overflow:ellipsis;">Chat</span>
+          <span id="currentSessionLabel">Chat</span>
           <span style="font-size:10px;">▾</span>
         </button>
         <div class="dropdown hidden" id="sessionDropdown">
@@ -172,11 +181,10 @@
           <button class="dropdown-item dropdown-sep" id="btnDeleteSession" style="color:var(--err);">🗑 Delete Current Session</button>
         </div>
       </div>
-      <button class="tab-btn" id="tabFiles">📁 Files</button>
-      <button class="tab-btn" id="tabSettings">⚙ Settings</button>
+      <button class="tab-btn" id="tabFiles" title="Files">📁<span class="tab-text">Files</span></button>
+      <button class="tab-btn" id="tabSettings" title="Settings">⚙<span class="tab-text">Settings</span></button>
     </div>
     <div class="top-actions">
-      <button class="pill hidden" id="btnTrackChanges" title="Toggle Word Track Changes">Track Changes</button>
       <button class="icon-btn" id="btnFollow" title="Auto-refresh Office status">👁</button>
       <button class="icon-btn" id="btnTheme" title="Toggle Light/Dark theme">☀</button>
       <button class="icon-btn" id="btnClearChat" title="Clear current chat">🗑</button>
@@ -188,7 +196,10 @@
     <div class="badges" id="officeBadges">
       <span class="badge"><span class="dot"></span>Connecting…</span>
     </div>
-    <button class="icon-btn" id="btnRefreshOffice" title="Refresh Office status">↻</button>
+    <div class="status-actions">
+      <button class="pill hidden" id="btnTrackChanges" title="Toggle Word Track Changes">Track Changes</button>
+      <button class="icon-btn" id="btnRefreshOffice" title="Refresh Office status">↻</button>
+    </div>
     <div class="sel-preview hidden" id="selPreview" style="width:100%;"></div>
   </div>
 
