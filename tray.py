@@ -11,10 +11,8 @@ import os
 import shutil
 import subprocess
 import sys
-import tempfile
 import threading
 import time
-import webbrowser
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
@@ -76,11 +74,6 @@ def build_mcp_json(base_url: str) -> str:
     return json.dumps({"mcpServers": {"toolmen-offic-agent": server}}, indent=2)
 
 
-def url_file(port: int) -> Path:
-    """Lets a second launch open the URL that is really in use, even from another copy of the app."""
-    return Path(tempfile.gettempdir()) / f"ToolmenOfficeAgent-{port}.url"
-
-
 def is_first_instance(port: int) -> bool:
     global _mutex_handle
     if sys.platform != "win32":
@@ -91,10 +84,9 @@ def is_first_instance(port: int) -> bool:
     return ctypes.get_last_error() != 183  # ERROR_ALREADY_EXISTS
 
 
-def show_error(message: str) -> None:
-    log.error(message)
+def show_message(message: str, error: bool = False) -> None:
     if sys.platform == "win32":
-        ctypes.windll.user32.MessageBoxW(None, message, APP_NAME, 0x10)
+        ctypes.windll.user32.MessageBoxW(None, message, APP_NAME, 0x10 if error else 0x40)
 
 
 def copy_to_clipboard(text: str) -> None:
@@ -128,8 +120,8 @@ def open_path(path: Path) -> None:
 def autostart_command() -> str:
     exe = Path(sys.executable).resolve()
     if IS_FROZEN:
-        return f'"{exe}" --no-browser'
-    return f'"{Path(sys.executable).with_name("pythonw.exe")}" "{Path(__file__).resolve()}" --no-browser'
+        return f'"{exe}" --quiet'
+    return f'"{Path(sys.executable).with_name("pythonw.exe")}" "{Path(__file__).resolve()}" --quiet'
 
 
 def is_autostart_enabled() -> bool:
@@ -137,7 +129,8 @@ def is_autostart_enabled() -> bool:
 
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
-            return winreg.QueryValueEx(key, AUTOSTART_NAME)[0] == autostart_command()
+            command = winreg.QueryValueEx(key, AUTOSTART_NAME)[0]
+            return command.replace("--no-browser", "--quiet") == autostart_command()
     except OSError:
         return False
 
@@ -176,7 +169,6 @@ class ServerRunner:
         self._port = port
         self._server: uvicorn.Server | None = None
         self._thread: threading.Thread | None = None
-        self._url_file: Path | None = None
         self.base_url = ""
         self.is_https = False
 
@@ -216,8 +208,6 @@ class ServerRunner:
         self._server, self._thread = server, thread
         self.is_https = bool(cert and key)
         self.base_url = build_base_url(host, port, self.is_https)
-        self._url_file = url_file(port)
-        self._url_file.write_text(self.base_url, encoding="utf-8")
         log.info("Serving %s (MCP: %s/mcp)", self.base_url, self.base_url)
 
     def stop(self) -> None:
@@ -225,8 +215,6 @@ class ServerRunner:
             self._server.should_exit = True
             self._thread.join(timeout=10)
         self._server = self._thread = None
-        if self._url_file:
-            self._url_file.unlink(missing_ok=True)
 
     def switch(self, https: bool) -> None:
         mode = "true" if https else "false"
@@ -280,8 +268,6 @@ def build_menu(runner: ServerRunner) -> Any:
         return "已開啟開機自動啟動" if enable else "已關閉開機自動啟動"
 
     return Menu(
-        MenuItem("開啟網頁介面", action(lambda: webbrowser.open(runner.base_url) and None), default=True),
-        Menu.SEPARATOR,
         MenuItem("複製 MCP 網址", action(lambda: copy(f"{runner.base_url}/mcp"))),
         MenuItem("複製 MCP JSON 設定", action(lambda: copy(build_mcp_json(runner.base_url)))),
         Menu.SEPARATOR,
@@ -316,7 +302,8 @@ def build_menu(runner: ServerRunner) -> Any:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=f"{APP_NAME} system tray launcher")
-    parser.add_argument("--no-browser", action="store_true", help="Do not open the browser")
+    # --no-browser is what older versions wrote to the autostart entry.
+    parser.add_argument("--quiet", "--no-browser", action="store_true", help="Start without a notification")
     parser.add_argument("--host", help="Bind host override")
     parser.add_argument("--port", type=int, help="Bind port override")
     mode = parser.add_mutually_exclusive_group()
@@ -326,26 +313,35 @@ def main() -> None:
 
     port = args.port or load_config().port
     if not is_first_instance(port):
-        if not args.no_browser and url_file(port).exists():
-            webbrowser.open(url_file(port).read_text(encoding="utf-8"))
+        if not args.quiet:
+            show_message("程式已經在執行，請看右下角系統匣的圖示。")
         return
 
     runner = ServerRunner(args.host, args.port)
     try:
         setup_logging()
         runner.start(args.use_https)
-        if not args.no_browser:
-            webbrowser.open(runner.base_url)
 
         import pystray
 
         image = Image.open(STATIC_DIR / "assets" / "app.png")
-        pystray.Icon(
+        icon = pystray.Icon(
             AUTOSTART_NAME, image, f"{APP_NAME}\n{runner.base_url}", menu=build_menu(runner)
-        ).run()
+        )
+
+        def on_ready(icon: Any) -> None:
+            icon.visible = True
+            if not args.quiet:
+                icon.notify(
+                    "已在背景執行，請在 Word、PowerPoint 或 Excel 開啟側邊欄。\n"
+                    "第一次使用：右鍵點這個圖示，選「安裝 Office 側邊欄」。",
+                    APP_NAME,
+                )
+
+        icon.run(on_ready)
     except Exception as exc:
         log.exception("Fatal error")
-        show_error(str(exc))
+        show_message(str(exc), error=True)
         sys.exit(1)
     finally:
         runner.stop()

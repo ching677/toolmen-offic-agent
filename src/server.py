@@ -29,7 +29,7 @@ from .config import (
 from .driver import get_unified_office_status
 from .mcp_mount import mcp_asgi_app, mcp_lifespan
 from .office_js_bridge import office_js_bridge
-from .scope import resolve_document, same_document
+from .scope import HOST_LABELS, resolve_document, same_document
 from .storage import (
     clear_session,
     create_session,
@@ -142,7 +142,14 @@ class TrackChangesRequest(BaseModel):
 
 
 @app.get("/", response_class=HTMLResponse)
-async def index() -> HTMLResponse:
+async def index(host: str = "") -> HTMLResponse:
+    # The manifests open this page as /?host=word (or powerpoint, excel). There is no browser version.
+    if host not in HOST_LABELS:
+        return HTMLResponse(
+            '<!DOCTYPE html><html lang="zh-Hant"><meta charset="UTF-8"><title>Toolmen Office Agent</title>'
+            '<body style="font-family:sans-serif;margin:3em"><h2>Toolmen Office Agent 正在執行</h2>'
+            "<p>請在 Word、PowerPoint 或 Excel 的「常用 → Open Agent」開啟側邊欄，或從 AI 工具透過 MCP 使用。</p>"
+        )
     html_file = STATIC_DIR / "index.html"
     if not html_file.exists():
         return HTMLResponse("<h1>index.html missing</h1>", status_code=500)

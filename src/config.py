@@ -202,8 +202,14 @@ def save_config(partial: dict[str, Any]) -> AppConfig:
     for k, v in partial.items():
         if k in valid_fields:
             _set_typed(cfg, k, v)
+    # Store only what was set here, so everything else can still come from .env.
+    try:
+        saved = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        saved = {}
+    saved.update({k: getattr(cfg, k) for k in partial if k in valid_fields})
     CONFIG_FILE.write_text(
-        json.dumps(cfg.to_dict(), ensure_ascii=False, indent=2),
+        json.dumps(saved, ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
     return cfg

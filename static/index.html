@@ -7,7 +7,7 @@
 <script>
   (function () {
     const params = new URLSearchParams(window.location.search);
-    if (params.has("host") || window.parent !== window) {
+    if (params.has("host")) {
       const s = document.createElement("script");
       s.src = "https://appsforoffice.microsoft.com/lib/1/hosted/office.js";
       window.officeJsLoaded = new Promise((resolve) => { s.onload = s.onerror = resolve; });
@@ -366,14 +366,12 @@
     officeStatus: null,
     pollTimer: null,
     abortCtrl: null,
-    // Set in an Office sidebar: this chat window only works on this app and file.
-    host: null,
+    // This sidebar only works on this app and file.
+    host: new URLSearchParams(window.location.search).get("host"),
     documentUrl: "",
     doc: null,
   };
   const HOST_LABELS = { word: "Word", powerpoint: "PPT", excel: "Excel" };
-  const hostParam = new URLSearchParams(window.location.search).get("host");
-  if (HOST_LABELS[hostParam]) state.host = hostParam;
 
   const $ = (id) => document.getElementById(id);
 
@@ -528,22 +526,16 @@
     const w = status.word || {};
     const p = status.powerpoint || {};
     const x = status.excel || {};
-    badges.push(`<span class="badge"><span class="dot ${w.running ? "ok" : ""}"></span>Word: ${escHtml(w.active_document || (w.running ? "開啟中(無檔)" : "未開啟"))}</span>`);
-    badges.push(`<span class="badge"><span class="dot ${p.running ? "ok" : ""}"></span>PPT: ${escHtml(p.active_presentation || (p.running ? "開啟中(無檔)" : "未開啟"))}</span>`);
-    badges.push(`<span class="badge"><span class="dot ${x.running ? "ok" : ""}"></span>Excel: ${escHtml(x.active_workbook || (x.running ? "開啟中(無檔)" : "未開啟"))}</span>`);
+    const own = { word: w, powerpoint: p, excel: x }[state.host];
+    const file = state.doc?.name || (own.running ? "開啟中(無檔)" : "未開啟");
+    badges.push(`<span class="badge" title="${escHtml(state.doc?.path || file)}"><span class="dot ${own.running ? "ok" : ""}"></span>${HOST_LABELS[state.host]}: ${escHtml(file)}</span>`);
     const drv = status.active_driver || "com";
     const jsCnt = (status.officejs_clients || []).length;
     badges.push(`<span class="badge" title="Active Office driver">${drv === "officejs" ? `Office.js${jsCnt ? ` (${jsCnt})` : " (未連線)"}` : "COM"}</span>`);
-    if (state.host) {
-      const own = badges[Object.keys(HOST_LABELS).indexOf(state.host)];
-      badges.splice(0, 3, state.doc
-        ? `<span class="badge" title="${escHtml(state.doc.path || state.doc.name)}"><span class="dot ok"></span>${HOST_LABELS[state.host]}: ${escHtml(state.doc.name)}</span>`
-        : own);
-    }
     $("officeBadges").innerHTML = badges.join("");
 
     const tcBtn = $("btnTrackChanges");
-    const shows = (host) => !state.host || state.host === host;
+    const shows = (host) => state.host === host;
     if (shows("word") && w.running && w.active_document && w.track_changes !== null && w.track_changes !== undefined) {
       tcBtn.classList.remove("hidden");
       tcBtn.classList.toggle("on", !!w.track_changes);
@@ -580,13 +572,11 @@
     const curName = state.currentSession?.name || "New Chat";
     $("currentSessionLabel").textContent = curName;
     const cur = state.currentSession;
-    $("chatInput").placeholder = cur?.host
-      ? `輸入指令… (只會修改 ${HOST_LABELS[cur.host]}${cur.doc ? `：${cur.doc.name}` : ""})`
-      : "輸入指令… (Enter 送出, Shift+Enter 換行)";
-    const label = (s) => (!state.host && s.host ? `[${s.doc?.name || HOST_LABELS[s.host]}] ` : "") + s.name;
+    $("chatInput").placeholder =
+      `輸入指令… (只會修改 ${HOST_LABELS[state.host]}${cur?.doc ? `：${cur.doc.name}` : ""})`;
     $("sessionList").innerHTML = state.sessions.map((s) => `
       <button class="dropdown-item ${s.id === curId ? "current" : ""}" data-sid="${escHtml(s.id)}">
-        <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escHtml(label(s))}</span>
+        <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escHtml(s.name)}</span>
         <span style="font-size:10px;color:var(--text-muted);">${s.message_count || 0}</span>
       </button>
     `).join("");
@@ -676,16 +666,14 @@
     renderFooter();
   }
 
-  // Chats of this sidebar's file only; the browser version lists all of them.
+  // Chats of this sidebar's file only.
   async function fetchSessions() {
     const all = await api("/api/sessions");
-    if (!state.host) return all;
     const key = (d) => (d ? d.path || d.name : "").toLowerCase();
     return all.filter((s) => s.host === state.host && key(s.doc) === key(state.doc));
   }
 
   async function refreshDocument() {
-    if (!state.host) return;
     state.documentUrl = window.OfficeJsDriver ? await window.OfficeJsDriver.documentUrl() : "";
     const q = new URLSearchParams({ host: state.host, url: state.documentUrl });
     state.doc = (await api(`/api/office/document?${q}`)).doc;
@@ -702,7 +690,7 @@
   async function loadSessions(preferId = null) {
     state.sessions = await fetchSessions();
     // Unsaved files reuse names such as "簡報1", so an old chat with that name may be another file's.
-    const reusable = (s) => (state.host ? state.doc?.path || !s.message_count : !s.host);
+    const reusable = (s) => state.doc?.path || !s.message_count;
     const wanted = preferId || state.currentSession?.id;
     const found = state.sessions.find((s) => s.id === wanted) || state.sessions.find(reusable);
     if (found) {
@@ -794,7 +782,7 @@
           session_id: state.currentSession.id,
           message: text,
           host: state.host,
-          document_url: window.OfficeJsDriver && state.host ? await window.OfficeJsDriver.documentUrl() : "",
+          document_url: window.OfficeJsDriver ? await window.OfficeJsDriver.documentUrl() : "",
         }),
         signal: state.abortCtrl.signal,
       });

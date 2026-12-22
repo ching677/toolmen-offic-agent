@@ -18,7 +18,7 @@
 
 - 對話會自動儲存。在側邊欄重新開啟**同一個檔案**，會接續上次的對話，AI 也看得到之前的內容。
 - 每個檔案的記憶各自獨立，不會互相參考。想讓所有對話都遵守的規則，請寫在 Settings 的 **Skills**。
-- 檔案改名或搬到別的資料夾後再開啟，會視為新檔案；還沒存檔的文件每次都是新對話。舊對話都能在網頁版左上角的選單找到。
+- 檔案改名或搬到別的資料夾後再開啟，會視為新檔案；還沒存檔的文件每次都是新對話。還沒存檔的舊對話，可以在同名文件的左上角選單找回。
 - 對話太長時，回覆會變慢，也可能超過模型上限，可以從左上角選單按 **New Chat** 重新開始。
 
 ## 需要準備
@@ -30,32 +30,23 @@
 
 1. 下載 **[ToolmenOfficeAgent-win.exe](https://github.com/ching677/toolmen-offic-agent/releases/latest/download/ToolmenOfficeAgent-win.exe)**，雙擊執行，不需要安裝。
    Windows 跳出安全警告時，選 **其他資訊 → 仍要執行**（程式沒有數位簽章）。
-2. 啟動後會開啟網頁，右下角系統匣也會出現圖示。
-3. 到網頁的 **Settings** 填入 LiteLLM 網址、API Key、模型名稱，按「測試 LiteLLM 連線」，成功後儲存。
+2. 程式會在背景執行，右下角系統匣會出現圖示。
+3. 依照需要設定 [Office 側邊欄](#1-office-側邊欄)或 [MCP](#2-mcp)。
 
 **更新**：從系統匣結束程式，下載新的 exe 取代舊的即可。設定和對話存在 `%LOCALAPPDATA%\ToolmenOfficeAgent`，不會遺失。
 
-右鍵點系統匣圖示可以開啟網頁、複製 MCP 設定、切換 HTTPS / HTTP、設定開機自動啟動或結束程式。
+右鍵點系統匣圖示可以安裝側邊欄、複製 MCP 設定、切換 HTTPS / HTTP、設定開機自動啟動或結束程式。
 
 ## 使用方式
 
-三種方式可以同時使用，**程式都必須保持執行**。
+兩種方式可以同時使用，**程式都必須保持執行**。
 
 | 方式 | 適合 |
 | --- | --- |
-| [1. 網頁](#1-網頁) | 最簡單，不需要其他設定 |
-| [2. Office 側邊欄](#2-office-側邊欄) | 直接在 Word、PowerPoint、Excel 裡聊天 |
-| [3. MCP](#3-mcp) | 從 Claude Code、Cursor 等 AI 工具操作 Office |
+| [1. Office 側邊欄](#1-office-側邊欄) | 直接在 Word、PowerPoint、Excel 裡聊天，使用 LiteLLM 的模型 |
+| [2. MCP](#2-mcp) | 從 Claude Code、Cursor 等 AI 工具操作 Office，使用該工具的模型 |
 
-### 1. 網頁
-
-1. 打開要編輯的 Office 檔案。
-2. 在網頁輸入指令，例如「把這份 Word 的標題改成標楷體 16 級」。
-3. 要讓 AI 讀 PDF 或圖片時，把檔案拖進網頁即可上傳。
-
-同時開著多個檔案時，請在指令裡寫出檔名。
-
-### 2. Office 側邊欄
+### 1. Office 側邊欄
 
 每台電腦只要設定一次：
 
@@ -67,12 +58,13 @@
 
 2. 右鍵點系統匣圖示，選 **安裝 Office 側邊欄**。
 3. 重新開啟 Word、PowerPoint 或 Excel，到 **插入 → 我的增益集** 選擇 **Toolmen Office Agent**。
+4. 按 **常用 → Open Agent** 開啟側邊欄，在 **Settings（⚙）** 填入 LiteLLM 網址、API Key、模型名稱，按「測試 LiteLLM 連線」，成功後儲存。三個軟體共用設定，只要填一次。
 
-之後按 **常用 → Open Agent** 就能開啟側邊欄。
+要讓 AI 讀 PDF 或圖片時，把檔案拖進側邊欄，或按 📎 上傳。
 
 側邊欄只會修改所屬的軟體，其他軟體的檔案只能讀取。
 
-### 3. MCP
+### 2. MCP
 
 右鍵點系統匣圖示 → **複製 MCP JSON 設定**，貼到 AI 工具的 MCP 設定。
 
@@ -83,6 +75,15 @@ claude mcp add --scope user --transport http toolmen-offic-agent https://localho
 ```
 
 出現憑證錯誤時，請在系統匣選單切換成 **HTTP 模式**，再重新複製設定。側邊欄需要 HTTPS，切換後會無法使用。
+
+只用 MCP、不裝側邊欄時，如果要用 OCR 讀掃描檔，請把 `%LOCALAPPDATA%\ToolmenOfficeAgent` 裡的 `.env.example` 改名為 `.env`，填入 LiteLLM 設定後重新啟動程式。
+
+### 檔案放在哪裡
+
+系統匣選單可以開啟這兩個資料夾：
+
+- **uploads**：你上傳給 AI 讀的檔案。
+- **workspace**：AI 產生的檔案，例如 PDF 轉出的文字和圖片、匯出的 CSV。
 
 ## 常見問題
 
@@ -132,4 +133,4 @@ git tag v0.2.0
 git push origin v0.2.0
 ```
 
-自訂的 AI 規則放在 `skills/*.md`，也可以在網頁的 Settings 編輯。
+自訂的 AI 規則放在 `skills/*.md`，也可以在側邊欄的 Settings 編輯。

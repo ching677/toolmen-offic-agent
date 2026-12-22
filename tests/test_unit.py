@@ -129,7 +129,9 @@ def test_office_exec_com_disabled_by_default():
 def test_fastapi_endpoints_crud():
     client = TestClient(app, base_url="http://127.0.0.1:8765")
 
-    r = client.get("/")
+    assert "officejs-driver.js" not in client.get("/").text  # no browser version
+    r = client.get("/?host=word")
+    assert "officejs-driver.js?v=" in r.text
     assert r.status_code == 200
     assert "toolmen-offic-agent" in r.text
 
@@ -361,11 +363,10 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
-def test_server_runner_restarts_and_serves_real_websocket(tmp_path, monkeypatch):
+def test_server_runner_restarts_and_serves_real_websocket():
     # TestClient bypasses uvicorn, so it cannot notice a missing websocket library.
     from websockets.sync.client import connect
 
-    monkeypatch.setattr(tray, "url_file", lambda _port: tmp_path / "url")
     runner = tray.ServerRunner("127.0.0.1", _free_port())
     try:
         for _ in range(2):
@@ -385,8 +386,7 @@ def test_server_runner_restarts_and_serves_real_websocket(tmp_path, monkeypatch)
 
 
 @pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
-def test_server_runner_reports_busy_port(tmp_path, monkeypatch):
-    monkeypatch.setattr(tray, "url_file", lambda _port: tmp_path / "url")
+def test_server_runner_reports_busy_port():
     with socket.socket() as busy:
         busy.bind(("127.0.0.1", 0))
         busy.listen()
@@ -399,3 +399,15 @@ def test_tray_urls():
     assert tray.build_base_url("127.0.0.1", 8765, False) == "http://127.0.0.1:8765"
     server = json.loads(tray.build_mcp_json("http://127.0.0.1:8765"))["mcpServers"]["toolmen-offic-agent"]
     assert server == {"type": "http", "url": "http://127.0.0.1:8765/mcp"}
+
+
+def test_saving_one_setting_keeps_env_values(tmp_path, monkeypatch):
+    from src import config
+
+    monkeypatch.setattr(config, "CONFIG_FILE", tmp_path / "config.json")
+    config.save_config({"use_https": "false"})
+    monkeypatch.setenv("LITELLM_API_KEY", "from-env")
+    assert config.load_config().litellm_api_key == "from-env"
+    config.save_config({"litellm_api_key": "typed"})
+    cfg = config.load_config()
+    assert (cfg.litellm_api_key, cfg.use_https) == ("typed", "false")
