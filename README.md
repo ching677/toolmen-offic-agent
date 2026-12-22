@@ -149,12 +149,3 @@ uv run pytest tests/test_unit.py tests/test_scope.py   # 不需要 Office
 uv run pytest tests/test_office_com_live.py            # 會開啟真正的 Office
 powershell -ExecutionPolicy Bypass -File .\build_exe.ps1   # 在本機打包 exe 到 dist\
 ```
-
-發布新版：推送版本標籤，GitHub 會自動測試、打包並放到 Releases。
-
-```powershell
-git tag v0.2.0
-git push origin v0.2.0
-```
-
-自訂的 AI 規則放在 `skills/*.md`，也可以在側邊欄的 Settings 編輯。
