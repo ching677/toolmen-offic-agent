@@ -1,0 +1,1158 @@
+<!DOCTYPE html>
+<html lang="zh-Hant" data-theme="dark">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>toolmen-offic-agent</title>
+<script>
+  (function () {
+    const params = new URLSearchParams(window.location.search);
+    if (params.has("host") || window.parent !== window) {
+      const s = document.createElement("script");
+      s.src = "https://appsforoffice.microsoft.com/lib/1/hosted/office.js";
+      window.officeJsLoaded = new Promise((resolve) => { s.onload = s.onerror = resolve; });
+      document.head.appendChild(s);
+    }
+  })();
+</script>
+<script src="/static/officejs-driver.js"></script>
+<style>
+  :root {
+    --bg: #0f1115;
+    --bg-2: #161920;
+    --bg-3: #1e222c;
+    --border: #2a2f3b;
+    --text: #e6e9ef;
+    --text-2: #a0a8b8;
+    --text-muted: #6c7587;
+    --accent: #4f9cf9;
+    --accent-dim: rgba(79,156,249,.16);
+    --ok: #34d399;
+    --warn: #fbbf24;
+    --err: #f87171;
+    --mono: ui-monospace, "Cascadia Code", Consolas, "Noto Sans TC", "Microsoft JhengHei", monospace;
+    --sans: system-ui, -apple-system, "Segoe UI", "Microsoft JhengHei", sans-serif;
+  }
+  [data-theme="light"] {
+    --bg: #f7f8fa;
+    --bg-2: #ffffff;
+    --bg-3: #eef0f4;
+    --border: #d7dce4;
+    --text: #1b2029;
+    --text-2: #4b5563;
+    --text-muted: #768092;
+    --accent: #2563eb;
+    --accent-dim: rgba(37,99,235,.10);
+    --ok: #059669;
+    --warn: #d97706;
+    --err: #dc2626;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; height: 100%; background: var(--bg); color: var(--text); font-family: var(--sans); font-size: 13px; }
+  button, input, textarea, select { font-family: inherit; font-size: 12px; color: inherit; }
+  button { cursor: pointer; background: transparent; border: 1px solid transparent; border-radius: 6px; transition: background .12s, border-color .12s; }
+  button:hover:not(:disabled) { background: var(--bg-3); }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  input, textarea, select {
+    width: 100%; padding: 7px 9px; border-radius: 6px; border: 1px solid var(--border);
+    background: var(--bg); color: var(--text); outline: none;
+  }
+  input:focus, textarea:focus, select:focus { border-color: var(--accent); }
+  .app { display: flex; flex-direction: column; height: 100vh; position: relative; }
+
+  /* Header */
+  .topbar { display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--border); background: var(--bg-2); padding: 0 8px; gap: 6px; min-height: 40px; }
+  .tabs { display: flex; align-items: center; gap: 2px; min-width: 0; }
+  .tab-btn { padding: 9px 10px; border-radius: 0; border-bottom: 2px solid transparent; color: var(--text-muted); font-weight: 600; font-size: 12px; display: flex; align-items: center; gap: 5px; white-space: nowrap; }
+  .tab-btn.active { color: var(--text); border-bottom-color: var(--accent); }
+  .session-wrap { position: relative; }
+  .dropdown { position: absolute; top: 100%; left: 0; margin-top: 2px; width: 250px; background: var(--bg-2); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 12px 28px rgba(0,0,0,.35); z-index: 40; overflow: hidden; }
+  .dropdown-item { width: 100%; text-align: left; padding: 8px 11px; border-radius: 0; display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 12px; }
+  .dropdown-item.current { background: var(--accent-dim); color: var(--accent); }
+  .dropdown-list { max-height: 240px; overflow-y: auto; }
+  .dropdown-sep { border-top: 1px solid var(--border); }
+  .top-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+  .icon-btn { padding: 5px 7px; color: var(--text-2); font-size: 12px; display: inline-flex; align-items: center; gap: 4px; }
+  .pill { font-size: 11px; padding: 3px 8px; border-radius: 999px; border: 1px solid var(--border); background: var(--bg-3); color: var(--text-2); }
+  .pill.on { border-color: var(--warn); color: var(--warn); background: rgba(251,191,36,.12); }
+
+  /* Office status bar */
+  .status-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; padding: 6px 10px; border-bottom: 1px solid var(--border); background: var(--bg-2); font-size: 11px; color: var(--text-2); }
+  .badges { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .badge { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 999px; background: var(--bg-3); border: 1px solid var(--border); max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-muted); flex-shrink: 0; }
+  .dot.ok { background: var(--ok); }
+  .sel-preview { font-family: var(--mono); color: var(--text-muted); font-size: 10px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  /* Main views */
+  .panel { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+  .scroll { flex: 1; overflow-y: auto; padding: 14px 12px; }
+  .empty { text-align: center; color: var(--text-muted); margin-top: 64px; line-height: 1.8; }
+
+  /* Messages */
+  .msg { margin-bottom: 14px; display: flex; flex-direction: column; gap: 6px; }
+  .msg-role { font-size: 10px; text-transform: uppercase; letter-spacing: .06em; color: var(--text-muted); font-family: var(--mono); }
+  .msg-user .msg-body { background: var(--accent-dim); border: 1px solid rgba(79,156,249,.28); padding: 9px 11px; border-radius: 8px; white-space: pre-wrap; word-break: break-word; }
+  .msg-assistant .msg-body { line-height: 1.6; word-break: break-word; }
+  .md h1,.md h2,.md h3 { margin: 10px 0 6px; line-height: 1.3; }
+  .md h1 { font-size: 16px; } .md h2 { font-size: 14px; } .md h3 { font-size: 13px; }
+  .md p { margin: 5px 0; }
+  .md ul, .md ol { margin: 4px 0; padding-left: 20px; }
+  .md pre { background: var(--bg-3); border: 1px solid var(--border); padding: 9px; border-radius: 6px; overflow-x: auto; font-family: var(--mono); font-size: 11px; }
+  .md code { font-family: var(--mono); font-size: 11px; background: var(--bg-3); padding: 1px 4px; border-radius: 4px; }
+  .md pre code { background: transparent; padding: 0; }
+  .md table { border-collapse: collapse; margin: 6px 0; font-size: 12px; width: 100%; overflow-x: auto; display: block; }
+  .md th, .md td { border: 1px solid var(--border); padding: 4px 8px; text-align: left; }
+  .md th { background: var(--bg-3); }
+
+  /* Collapsible blocks */
+  details.block { border: 1px solid var(--border); background: var(--bg-2); border-radius: 7px; overflow: hidden; }
+  details.block summary { cursor: pointer; padding: 6px 10px; font-size: 11px; font-family: var(--mono); color: var(--text-2); list-style: none; display: flex; justify-content: space-between; align-items: center; }
+  details.block summary::-webkit-details-marker { display: none; }
+  details.block.err { border-color: rgba(248,113,113,.45); }
+  details.block.err summary { color: var(--err); }
+  .block-body { padding: 8px 10px; border-top: 1px solid var(--border); font-family: var(--mono); font-size: 11px; white-space: pre-wrap; word-break: break-word; max-height: 280px; overflow-y: auto; color: var(--text-2); }
+  .shot-grid { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+  .shot-thumb { max-width: 240px; max-height: 180px; border: 1px solid var(--border); border-radius: 6px; cursor: zoom-in; background: #fff; }
+
+  /* Composer */
+  .composer { border-top: 1px solid var(--border); background: var(--bg-2); padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; }
+  .composer-row { display: flex; gap: 6px; align-items: flex-end; }
+  .composer textarea { min-height: 44px; max-height: 160px; resize: vertical; line-height: 1.45; }
+  .btn-primary { background: var(--accent); color: #fff; border-color: var(--accent); padding: 8px 14px; font-weight: 600; white-space: nowrap; }
+  .btn-primary:hover:not(:disabled) { opacity: .9; background: var(--accent); }
+  .btn-danger { background: rgba(248,113,113,.14); color: var(--err); border-color: rgba(248,113,113,.4); padding: 8px 12px; font-weight: 600; white-space: nowrap; }
+  .btn-outline { border: 1px solid var(--border); padding: 6px 10px; background: var(--bg-3); color: var(--text); }
+  .footer { display: flex; justify-content: space-between; align-items: center; padding: 4px 10px; border-top: 1px solid var(--border); background: var(--bg-2); font-size: 10px; font-family: var(--mono); color: var(--text-muted); gap: 8px; }
+
+  /* Files & Settings */
+  .section { border: 1px solid var(--border); background: var(--bg-2); border-radius: 8px; padding: 12px; margin-bottom: 12px; }
+  .section h3 { margin: 0 0 10px; font-size: 13px; }
+  .field { margin-bottom: 9px; }
+  .field label { display: block; font-size: 11px; color: var(--text-2); margin-bottom: 4px; }
+  .row { display: flex; gap: 8px; align-items: center; }
+  .row > * { flex: 1; }
+  .file-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 0; border-bottom: 1px solid var(--border); }
+  .file-row:last-child { border-bottom: none; }
+  .file-meta { min-width: 0; }
+  .file-name { font-family: var(--mono); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .file-sub { font-size: 10px; color: var(--text-muted); }
+  .file-actions { display: flex; gap: 4px; flex-shrink: 0; }
+  .switch-row { display: flex; align-items: center; gap: 8px; margin: 8px 0; }
+  .switch-row input { width: auto; }
+  .hint { font-size: 11px; color: var(--text-muted); line-height: 1.5; }
+  .warn-box { padding: 8px 10px; border-radius: 6px; border: 1px solid rgba(251,191,36,.45); background: rgba(251,191,36,.08); color: var(--warn); font-size: 11px; }
+
+  /* Drag overlay & Lightbox */
+  .drop-overlay { position: fixed; inset: 0; background: rgba(15,17,21,.78); display: none; align-items: center; justify-content: center; z-index: 60; }
+  .drop-overlay.show { display: flex; }
+  .drop-box { border: 2px dashed var(--accent); padding: 36px 48px; border-radius: 12px; font-size: 15px; color: var(--accent); background: var(--bg-2); }
+  .lightbox { position: fixed; inset: 0; background: rgba(0,0,0,.85); display: none; align-items: center; justify-content: center; z-index: 70; padding: 20px; cursor: zoom-out; }
+  .lightbox.show { display: flex; }
+  .lightbox img { max-width: 96vw; max-height: 92vh; border-radius: 6px; background: #fff; }
+  .toast { position: fixed; bottom: 52px; right: 14px; background: var(--bg-2); border: 1px solid var(--border); padding: 8px 12px; border-radius: 7px; font-size: 12px; z-index: 80; display: none; box-shadow: 0 8px 20px rgba(0,0,0,.35); }
+  .toast.show { display: block; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<div class="app" id="app">
+  <!-- Top Bar -->
+  <div class="topbar">
+    <div class="tabs">
+      <div class="session-wrap" id="sessionWrap">
+        <button class="tab-btn active" id="tabChat">
+          <span>💬</span>
+          <span id="currentSessionLabel" style="max-width:110px;overflow:hidden;text-overflow:ellipsis;">Chat</span>
+          <span style="font-size:10px;">▾</span>
+        </button>
+        <div class="dropdown hidden" id="sessionDropdown">
+          <button class="dropdown-item" id="btnNewSession" style="color:var(--accent);font-weight:600;">＋ New Chat</button>
+          <div class="dropdown-list dropdown-sep" id="sessionList"></div>
+          <button class="dropdown-item dropdown-sep" id="btnDeleteSession" style="color:var(--err);">🗑 Delete Current Session</button>
+        </div>
+      </div>
+      <button class="tab-btn" id="tabFiles">📁 Files</button>
+      <button class="tab-btn" id="tabSettings">⚙ Settings</button>
+    </div>
+    <div class="top-actions">
+      <button class="pill hidden" id="btnTrackChanges" title="Toggle Word Track Changes">Track Changes</button>
+      <button class="icon-btn" id="btnFollow" title="Auto-refresh Office status">👁</button>
+      <button class="icon-btn" id="btnTheme" title="Toggle Light/Dark theme">☀</button>
+      <button class="icon-btn" id="btnClearChat" title="Clear current chat">🗑</button>
+    </div>
+  </div>
+
+  <!-- Live Office Status -->
+  <div class="status-bar">
+    <div class="badges" id="officeBadges">
+      <span class="badge"><span class="dot"></span>Connecting…</span>
+    </div>
+    <button class="icon-btn" id="btnRefreshOffice" title="Refresh Office status">↻</button>
+    <div class="sel-preview hidden" id="selPreview" style="width:100%;"></div>
+  </div>
+
+  <!-- Chat Panel -->
+  <div class="panel" id="panelChat">
+    <div class="scroll" id="chatScroll">
+      <div class="empty" id="emptyState">
+        <div style="font-size:15px;font-weight:600;color:var(--text);">toolmen-offic-agent</div>
+        <div>Windows 本機 Word / PowerPoint / Excel COM + Chandra OCR</div>
+        <div style="font-size:11px;margin-top:6px;">拖放 PDF / Office 檔案進視窗即可上傳，直接輸入指令開始編輯。</div>
+      </div>
+      <div id="messages"></div>
+    </div>
+    <div class="composer">
+      <div class="composer-row">
+        <input type="file" id="chatFileInput" class="hidden" multiple />
+        <button class="icon-btn btn-outline" id="btnAttach" title="Upload file">📎</button>
+        <textarea id="chatInput" placeholder="輸入指令… (Enter 送出, Shift+Enter 換行)"></textarea>
+        <button class="btn-primary" id="btnSend">送出</button>
+        <button class="btn-danger hidden" id="btnStop">停止</button>
+      </div>
+    </div>
+    <div class="footer">
+      <div id="statsFooter">↑0 ↓0</div>
+      <div id="modelFooter" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">—</div>
+    </div>
+  </div>
+
+  <!-- Files Panel -->
+  <div class="panel hidden" id="panelFiles">
+    <div class="scroll">
+      <div class="section">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+          <h3 style="margin:0;">Uploads / Workspace</h3>
+          <div style="display:flex;gap:6px;">
+            <input type="file" id="filesUploadInput" class="hidden" multiple />
+            <button class="btn-primary" id="btnUploadFiles" style="padding:5px 10px;">＋ 上傳檔案</button>
+            <button class="btn-outline" id="btnRefreshFiles">↻</button>
+          </div>
+        </div>
+        <div class="hint">可上傳 PDF、DOCX、PPTX、XLSX、CSV、圖片等。點檔名旁的「引用」可直接把路徑插入對話框。</div>
+        <div id="filesList" style="margin-top:8px;"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Settings Panel -->
+  <div class="panel hidden" id="panelSettings">
+    <div class="scroll">
+      <div class="section">
+        <h3>LiteLLM 主模型設定</h3>
+        <div class="field"><label>LiteLLM Base URL</label><input id="cfgBaseUrl" placeholder="http://localhost:4000/v1" /></div>
+        <div class="field"><label>API Key</label><input id="cfgApiKey" type="password" placeholder="sk-..." /></div>
+        <div class="field"><label>Chat Model</label><input id="cfgChatModel" placeholder="gpt-4o" /></div>
+        <div class="row">
+          <div class="field"><label>Temperature (建議 0.2 降錯字)</label><input id="cfgTemp" type="number" step="0.05" min="0" max="2" /></div>
+          <div class="field">
+            <label>Thinking Effort</label>
+            <select id="cfgThinking">
+              <option value="none">none</option>
+              <option value="low">low</option>
+              <option value="medium">medium</option>
+              <option value="high">high</option>
+            </select>
+          </div>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;margin-top:4px;">
+          <button class="btn-outline" id="btnTestConn">測試 LiteLLM 連線</button>
+          <span class="hint" id="testConnStatus"></span>
+        </div>
+      </div>
+
+      <div class="section">
+        <h3>Chandra OCR 設定</h3>
+        <div class="field"><label>OCR Model 名稱（LiteLLM 上註冊的模型名）</label><input id="cfgOcrModel" placeholder="chandra" /></div>
+        <div class="field"><label>OCR Base URL（選填，留空則沿用 LiteLLM Base URL）</label><input id="cfgOcrBaseUrl" placeholder="留空沿用主設定" /></div>
+        <div class="field"><label>OCR API Key（選填，留空則沿用 LiteLLM API Key）</label><input id="cfgOcrApiKey" type="password" placeholder="留空沿用主設定" /></div>
+      </div>
+
+      <div class="section">
+        <h3>雙驅動 / OCR 併發 / HTTPS / MCP</h3>
+        <div class="row">
+          <div class="field">
+            <label>Driver Mode</label>
+            <select id="cfgDriverMode">
+              <option value="auto">auto (Win→COM, Mac→Office.js)</option>
+              <option value="com">com (強制 Windows COM)</option>
+              <option value="officejs">officejs (強制側邊欄 Office.js)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>OCR Concurrency (1–16)</label>
+            <input id="cfgOcrConcurrency" type="number" min="1" max="16" step="1" />
+          </div>
+        </div>
+        <div class="field">
+          <label>HTTPS Mode（側邊欄 Add-in 需要 HTTPS）</label>
+          <select id="cfgUseHttps">
+            <option value="auto">auto (偵測到憑證就啟用)</option>
+            <option value="true">true (強制 HTTPS)</option>
+            <option value="false">false (純 HTTP)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>MCP Endpoint（Streamable HTTP，與 Web UI 共用 ComWorker）</label>
+          <div class="row">
+            <input id="mcpEndpointDisplay" readonly style="font-family:var(--mono);" />
+            <button class="btn-outline" id="btnCopyMcp" style="flex:0 0 auto;">複製 JSON</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="section">
+        <h3>Web Search 與進階安全</h3>
+        <div class="row">
+          <div class="field">
+            <label>Search Provider</label>
+            <select id="cfgSearchProvider">
+              <option value="duckduckgo">DuckDuckGo (免費)</option>
+              <option value="brave">Brave</option>
+              <option value="serper">Serper</option>
+            </select>
+          </div>
+          <div class="field"><label>Search API Key (Brave/Serper)</label><input id="cfgSearchKey" type="password" /></div>
+        </div>
+        <div class="switch-row">
+          <input type="checkbox" id="cfgAllowRawCom" />
+          <label for="cfgAllowRawCom" style="margin:0;font-size:12px;">啟用 <code>office_exec_com</code>（允許模型執行任意 Python COM 程式碼）</label>
+        </div>
+        <div class="warn-box">注意：<code>office_exec_com</code> 預設關閉。只有當內建 Word/PPT/Excel 工具不足且你信任目前模型時才開啟。</div>
+        <div style="margin-top:12px;">
+          <button class="btn-primary" id="btnSaveConfig">儲存設定</button>
+        </div>
+      </div>
+
+      <div class="section">
+        <h3>Skills 管理 (<code>skills/*.md</code>)</h3>
+        <div id="skillsList" style="margin-bottom:10px;"></div>
+        <div class="field"><label>Skill 名稱</label><input id="skillName" placeholder="例如：official-report" /></div>
+        <div class="field"><label>內容 (Markdown)</label><textarea id="skillContent" rows="5" placeholder="# 規則說明..."></textarea></div>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <button class="btn-primary" id="btnSaveSkill">儲存 Skill</button>
+          <input type="file" id="skillFileInput" class="hidden" accept=".md,.txt" />
+          <button class="btn-outline" id="btnImportSkill">匯入 .md 檔</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="drop-overlay" id="dropOverlay"><div class="drop-box">放開以上傳檔案至 uploads/</div></div>
+<div class="lightbox" id="lightbox"><img id="lightboxImg" alt="screenshot" /></div>
+<div class="toast" id="toast"></div>
+
+<script>
+(() => {
+  const state = {
+    activeTab: "chat",
+    sessions: [],
+    currentSession: null,
+    config: null,
+    isStreaming: false,
+    followMode: true,
+    officeStatus: null,
+    pollTimer: null,
+    abortCtrl: null,
+    // Set in an Office sidebar: this chat window only works on this app and file.
+    host: null,
+    documentUrl: "",
+    doc: null,
+  };
+  const HOST_LABELS = { word: "Word", powerpoint: "PPT", excel: "Excel" };
+  const hostParam = new URLSearchParams(window.location.search).get("host");
+  if (HOST_LABELS[hostParam]) state.host = hostParam;
+
+  const $ = (id) => document.getElementById(id);
+
+  function toast(msg, isErr = false) {
+    const el = $("toast");
+    el.textContent = msg;
+    el.style.borderColor = isErr ? "var(--err)" : "var(--border)";
+    el.style.color = isErr ? "var(--err)" : "var(--text)";
+    el.classList.add("show");
+    clearTimeout(el._t);
+    el._t = setTimeout(() => el.classList.remove("show"), 2600);
+  }
+
+  function escHtml(s) {
+    return String(s ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  // Minimal XSS-safe Markdown renderer
+  function renderMarkdown(raw) {
+    const text = String(raw ?? "");
+    const codeBlocks = [];
+    let work = text.replace(/```([\w-]*)\n([\s\S]*?)```/g, (_, lang, code) => {
+      const idx = codeBlocks.length;
+      codeBlocks.push(`<pre><code>${escHtml(code)}</code></pre>`);
+      return `\u0000CODE${idx}\u0000`;
+    });
+
+    const lines = work.split("\n");
+    const out = [];
+    let inUl = false, inOl = false, inTable = false;
+
+    const closeLists = () => {
+      if (inUl) { out.push("</ul>"); inUl = false; }
+      if (inOl) { out.push("</ol>"); inOl = false; }
+      if (inTable) { out.push("</tbody></table>"); inTable = false; }
+    };
+
+    const inline = (s) => escHtml(s)
+      .replace(/`([^`]+)`/g, "<code>$1</code>")
+      .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+      .replace(/\*([^*]+)\*/g, "<em>$1</em>")
+      .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener" style="color:var(--accent)">$1</a>');
+
+    for (let i = 0; i < lines.length; i++) {
+      const ln = lines[i];
+      if (/^\u0000CODE\d+\u0000$/.test(ln.trim())) {
+        closeLists();
+        const idx = parseInt(ln.match(/\d+/)[0], 10);
+        out.push(codeBlocks[idx]);
+        continue;
+      }
+      if (/^#{1,3}\s+/.test(ln)) {
+        closeLists();
+        const lvl = ln.match(/^(#{1,3})/)[1].length;
+        out.push(`<h${lvl}>${inline(ln.slice(lvl).trim())}</h${lvl}>`);
+        continue;
+      }
+      if (/^\s*[-*]\s+/.test(ln)) {
+        if (inOl) { out.push("</ol>"); inOl = false; }
+        if (inTable) { out.push("</tbody></table>"); inTable = false; }
+        if (!inUl) { out.push("<ul>"); inUl = true; }
+        out.push(`<li>${inline(ln.replace(/^\s*[-*]\s+/, ""))}</li>`);
+        continue;
+      }
+      if (/^\s*\d+\.\s+/.test(ln)) {
+        if (inUl) { out.push("</ul>"); inUl = false; }
+        if (inTable) { out.push("</tbody></table>"); inTable = false; }
+        if (!inOl) { out.push("<ol>"); inOl = true; }
+        out.push(`<li>${inline(ln.replace(/^\s*\d+\.\s+/, ""))}</li>`);
+        continue;
+      }
+      if (/^\|.*\|$/.test(ln.trim())) {
+        if (inUl) { out.push("</ul>"); inUl = false; }
+        if (inOl) { out.push("</ol>"); inOl = false; }
+        const cells = ln.trim().slice(1, -1).split("|").map((c) => c.trim());
+        if (!inTable) {
+          const nextIsSep = i + 1 < lines.length && /^\|[\s:|-]+\|$/.test(lines[i + 1].trim());
+          out.push("<table>");
+          if (nextIsSep) {
+            out.push("<thead><tr>" + cells.map((c) => `<th>${inline(c)}</th>`).join("") + "</tr></thead><tbody>");
+            i++;
+          } else {
+            out.push("<tbody><tr>" + cells.map((c) => `<td>${inline(c)}</td>`).join("") + "</tr>");
+          }
+          inTable = true;
+        } else {
+          out.push("<tr>" + cells.map((c) => `<td>${inline(c)}</td>`).join("") + "</tr>");
+        }
+        continue;
+      }
+      closeLists();
+      if (ln.trim() === "") {
+        continue;
+      }
+      out.push(`<p>${inline(ln).replace(/\u0000CODE(\d+)\u0000/g, (_, idx) => codeBlocks[+idx])}</p>`);
+    }
+    closeLists();
+    return out.join("");
+  }
+
+  function fmtBytes(n) {
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    return `${(n / 1024 / 1024).toFixed(2)} MB`;
+  }
+
+  async function api(url, opts = {}) {
+    const res = await fetch(url, opts);
+    if (!res.ok) {
+      let msg = `${res.status} ${res.statusText}`;
+      try { const d = await res.json(); msg = d.detail || d.error || msg; } catch {}
+      throw new Error(msg);
+    }
+    return res.json();
+  }
+
+  function setTab(tab) {
+    state.activeTab = tab;
+    $("panelChat").classList.toggle("hidden", tab !== "chat");
+    $("panelFiles").classList.toggle("hidden", tab !== "files");
+    $("panelSettings").classList.toggle("hidden", tab !== "settings");
+    $("tabChat").classList.toggle("active", tab === "chat");
+    $("tabFiles").classList.toggle("active", tab === "files");
+    $("tabSettings").classList.toggle("active", tab === "settings");
+    $("sessionDropdown").classList.add("hidden");
+    if (tab === "files") loadFiles();
+    if (tab === "settings") { loadConfig(); loadSkills(); }
+  }
+
+  function applyTheme(theme) {
+    document.documentElement.setAttribute("data-theme", theme);
+    $("btnTheme").textContent = theme === "dark" ? "☀" : "🌙";
+    localStorage.setItem("toolmen-theme", theme);
+  }
+
+  function renderFooter() {
+    const st = state.currentSession?.stats || { input_tokens: 0, output_tokens: 0 };
+    $("statsFooter").textContent = `↑${st.input_tokens || 0} ↓${st.output_tokens || 0}`;
+    if (state.config) {
+      $("modelFooter").textContent = `${state.config.chat_model} • OCR:${state.config.ocr_model} • T=${state.config.temperature}`;
+    }
+  }
+
+  function renderOfficeStatus(status) {
+    state.officeStatus = status;
+    const badges = [];
+    const w = status.word || {};
+    const p = status.powerpoint || {};
+    const x = status.excel || {};
+    badges.push(`<span class="badge"><span class="dot ${w.running ? "ok" : ""}"></span>Word: ${escHtml(w.active_document || (w.running ? "開啟中(無檔)" : "未開啟"))}</span>`);
+    badges.push(`<span class="badge"><span class="dot ${p.running ? "ok" : ""}"></span>PPT: ${escHtml(p.active_presentation || (p.running ? "開啟中(無檔)" : "未開啟"))}</span>`);
+    badges.push(`<span class="badge"><span class="dot ${x.running ? "ok" : ""}"></span>Excel: ${escHtml(x.active_workbook || (x.running ? "開啟中(無檔)" : "未開啟"))}</span>`);
+    const drv = status.active_driver || "com";
+    const jsCnt = (status.officejs_clients || []).length;
+    badges.push(`<span class="badge" title="Active Office driver">${drv === "officejs" ? `Office.js${jsCnt ? ` (${jsCnt})` : " (未連線)"}` : "COM"}</span>`);
+    if (state.host) {
+      const own = badges[Object.keys(HOST_LABELS).indexOf(state.host)];
+      badges.splice(0, 3, state.doc
+        ? `<span class="badge" title="${escHtml(state.doc.path || state.doc.name)}"><span class="dot ok"></span>${HOST_LABELS[state.host]}: ${escHtml(state.doc.name)}</span>`
+        : own);
+    }
+    $("officeBadges").innerHTML = badges.join("");
+
+    const tcBtn = $("btnTrackChanges");
+    const shows = (host) => !state.host || state.host === host;
+    if (shows("word") && w.running && w.active_document && w.track_changes !== null && w.track_changes !== undefined) {
+      tcBtn.classList.remove("hidden");
+      tcBtn.classList.toggle("on", !!w.track_changes);
+      tcBtn.textContent = w.track_changes ? "修訂: ON" : "修訂: OFF";
+      tcBtn.dataset.enabled = w.track_changes ? "1" : "0";
+    } else {
+      tcBtn.classList.add("hidden");
+    }
+
+    const sels = [];
+    if (shows("word") && w.selection) sels.push(`Word選取: ${w.selection}`);
+    if (shows("excel") && x.active_sheet) sels.push(`Excel: ${x.active_sheet}${x.selection ? "!" + x.selection : ""}`);
+    if (shows("powerpoint") && p.selected_slides?.length) sels.push(`PPT投影片: ${p.selected_slides.map((i) => i + 1).join(",")}`);
+    const sp = $("selPreview");
+    if (sels.length) {
+      sp.textContent = sels.join("  |  ");
+      sp.classList.remove("hidden");
+    } else {
+      sp.classList.add("hidden");
+    }
+  }
+
+  async function refreshOfficeStatus() {
+    try {
+      const s = await api("/api/office/status");
+      renderOfficeStatus(s);
+    } catch {
+      $("officeBadges").innerHTML = `<span class="badge"><span class="dot"></span>Status unavailable</span>`;
+    }
+  }
+
+  function renderSessionDropdown() {
+    const curId = state.currentSession?.id;
+    const curName = state.currentSession?.name || "New Chat";
+    $("currentSessionLabel").textContent = curName;
+    const cur = state.currentSession;
+    $("chatInput").placeholder = cur?.host
+      ? `輸入指令… (只會修改 ${HOST_LABELS[cur.host]}${cur.doc ? `：${cur.doc.name}` : ""})`
+      : "輸入指令… (Enter 送出, Shift+Enter 換行)";
+    const label = (s) => (!state.host && s.host ? `[${s.doc?.name || HOST_LABELS[s.host]}] ` : "") + s.name;
+    $("sessionList").innerHTML = state.sessions.map((s) => `
+      <button class="dropdown-item ${s.id === curId ? "current" : ""}" data-sid="${escHtml(s.id)}">
+        <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escHtml(label(s))}</span>
+        <span style="font-size:10px;color:var(--text-muted);">${s.message_count || 0}</span>
+      </button>
+    `).join("");
+    $("sessionList").querySelectorAll("[data-sid]").forEach((btn) => {
+      btn.onclick = () => switchSession(btn.dataset.sid);
+    });
+    $("btnDeleteSession").disabled = state.sessions.length <= 1 || state.isStreaming;
+  }
+
+  function renderMessageNode(msg) {
+    const wrap = document.createElement("div");
+    wrap.className = `msg msg-${msg.role}`;
+    const roleEl = document.createElement("div");
+    roleEl.className = "msg-role";
+    roleEl.textContent = msg.role === "user" ? "YOU" : "ASSISTANT";
+    wrap.appendChild(roleEl);
+
+    if (msg.role === "user") {
+      const body = document.createElement("div");
+      body.className = "msg-body";
+      body.textContent = msg.content || "";
+      wrap.appendChild(body);
+      return wrap;
+    }
+
+    if (msg.thinking) {
+      const d = document.createElement("details");
+      d.className = "block";
+      d.innerHTML = `<summary><span>💭 Thinking</span><span>展開</span></summary><div class="block-body">${escHtml(msg.thinking)}</div>`;
+      wrap.appendChild(d);
+    }
+
+    if (msg.tool_calls && msg.tool_calls.length) {
+      for (const tc of msg.tool_calls) {
+        wrap.appendChild(createToolCard(tc));
+      }
+    }
+
+    const body = document.createElement("div");
+    body.className = "msg-body md";
+    body.innerHTML = renderMarkdown(msg.content || "");
+    wrap.appendChild(body);
+    return wrap;
+  }
+
+  function createToolCard(tc) {
+    const d = document.createElement("details");
+    d.className = `block ${tc.is_error ? "err" : ""}`;
+    const status = tc.done === false ? "⏳" : (tc.is_error ? "✖" : "✔");
+    const sum = document.createElement("summary");
+    sum.innerHTML = `<span>${status} ${escHtml(tc.name)}</span><span>詳情</span>`;
+    const body = document.createElement("div");
+    body.className = "block-body";
+    let text = `args:\n${JSON.stringify(tc.arguments || {}, null, 2)}`;
+    if (tc.result !== undefined) text += `\n\nresult:\n${tc.result}`;
+    body.textContent = text;
+    d.appendChild(sum);
+    d.appendChild(body);
+    if (tc.images && tc.images.length) {
+      const grid = document.createElement("div");
+      grid.className = "shot-grid";
+      grid.style.padding = "0 10px 8px";
+      tc.images.forEach((url) => {
+        const img = document.createElement("img");
+        img.src = url;
+        img.className = "shot-thumb";
+        img.onclick = () => openLightbox(url);
+        grid.appendChild(img);
+      });
+      d.appendChild(grid);
+    }
+    return d;
+  }
+
+  function openLightbox(url) {
+    $("lightboxImg").src = url;
+    $("lightbox").classList.add("show");
+  }
+
+  function renderMessages() {
+    const msgs = state.currentSession?.messages || [];
+    $("emptyState").classList.toggle("hidden", msgs.length > 0);
+    const container = $("messages");
+    container.innerHTML = "";
+    msgs.forEach((m) => container.appendChild(renderMessageNode(m)));
+    $("chatScroll").scrollTop = $("chatScroll").scrollHeight;
+    renderFooter();
+  }
+
+  // Chats of this sidebar's file only; the browser version lists all of them.
+  async function fetchSessions() {
+    const all = await api("/api/sessions");
+    if (!state.host) return all;
+    const key = (d) => (d ? d.path || d.name : "").toLowerCase();
+    return all.filter((s) => s.host === state.host && key(s.doc) === key(state.doc));
+  }
+
+  async function refreshDocument() {
+    if (!state.host) return;
+    state.documentUrl = window.OfficeJsDriver ? await window.OfficeJsDriver.documentUrl() : "";
+    const q = new URLSearchParams({ host: state.host, url: state.documentUrl });
+    state.doc = (await api(`/api/office/document?${q}`)).doc;
+  }
+
+  function createSession() {
+    return api("/api/sessions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ host: state.host, document_url: state.documentUrl }),
+    });
+  }
+
+  async function loadSessions(preferId = null) {
+    state.sessions = await fetchSessions();
+    // Unsaved files reuse names such as "簡報1", so an old chat with that name may be another file's.
+    const reusable = (s) => (state.host ? state.doc?.path || !s.message_count : !s.host);
+    const wanted = preferId || state.currentSession?.id;
+    const found = state.sessions.find((s) => s.id === wanted) || state.sessions.find(reusable);
+    if (found) {
+      state.currentSession = await api(`/api/sessions/${found.id}`);
+    } else {
+      state.currentSession = await createSession();
+      state.sessions.unshift({ ...state.currentSession, message_count: 0 });
+    }
+    renderSessionDropdown();
+    renderMessages();
+  }
+
+  async function switchSession(id) {
+    if (state.isStreaming) return;
+    state.currentSession = await api(`/api/sessions/${id}`);
+    $("sessionDropdown").classList.add("hidden");
+    renderSessionDropdown();
+    renderMessages();
+  }
+
+  async function newSession() {
+    if (state.isStreaming) return;
+    await refreshDocument();
+    const created = await createSession();
+    await loadSessions(created.id);
+    setTab("chat");
+  }
+
+  async function deleteCurrentSession() {
+    if (state.isStreaming || !state.currentSession || state.sessions.length <= 1) return;
+    await api(`/api/sessions/${state.currentSession.id}`, { method: "DELETE" });
+    state.currentSession = null;
+    await loadSessions();
+  }
+
+  async function clearCurrentChat() {
+    if (state.isStreaming || !state.currentSession) return;
+    state.currentSession = await api(`/api/sessions/${state.currentSession.id}/clear`, { method: "POST" });
+    renderMessages();
+    renderSessionDropdown();
+  }
+
+  function setStreaming(flag) {
+    state.isStreaming = flag;
+    $("btnSend").classList.toggle("hidden", flag);
+    $("btnStop").classList.toggle("hidden", !flag);
+    $("chatInput").disabled = flag;
+  }
+
+  async function sendMessage() {
+    const text = $("chatInput").value.trim();
+    if (!text || state.isStreaming) return;
+    $("chatInput").value = "";
+    await state.ready.catch(() => {}); // never send before the sidebar knows its file
+    if (!state.currentSession) {
+      await refreshDocument();
+      await loadSessions();
+    }
+
+    state.currentSession.messages.push({ role: "user", content: text });
+    const liveAssistant = { role: "assistant", content: "", thinking: "", tool_calls: [] };
+    state.currentSession.messages.push(liveAssistant);
+    $("emptyState").classList.add("hidden");
+
+    const container = $("messages");
+    container.appendChild(renderMessageNode({ role: "user", content: text }));
+
+    const wrap = document.createElement("div");
+    wrap.className = "msg msg-assistant";
+    const roleEl = document.createElement("div"); roleEl.className = "msg-role"; roleEl.textContent = "ASSISTANT";
+    const thinkEl = document.createElement("details"); thinkEl.className = "block hidden";
+    thinkEl.innerHTML = `<summary><span>💭 Thinking</span><span>展開</span></summary><div class="block-body"></div>`;
+    const toolsEl = document.createElement("div"); toolsEl.style.display = "flex"; toolsEl.style.flexDirection = "column"; toolsEl.style.gap = "6px";
+    const bodyEl = document.createElement("div"); bodyEl.className = "msg-body md";
+    wrap.append(roleEl, thinkEl, toolsEl, bodyEl);
+    container.appendChild(wrap);
+    const toolCards = new Map();
+    const scrollBottom = () => { $("chatScroll").scrollTop = $("chatScroll").scrollHeight; };
+    scrollBottom();
+
+    setStreaming(true);
+    state.abortCtrl = new AbortController();
+
+    try {
+      const resp = await fetch("/api/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          session_id: state.currentSession.id,
+          message: text,
+          host: state.host,
+          document_url: window.OfficeJsDriver && state.host ? await window.OfficeJsDriver.documentUrl() : "",
+        }),
+        signal: state.abortCtrl.signal,
+      });
+      if (!resp.ok) throw new Error(`${resp.status} ${resp.statusText}`);
+
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = "";
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const parts = buf.split("\n\n");
+        buf = parts.pop() || "";
+        for (const chunk of parts) {
+          let ev = "message", dataLine = "";
+          for (const line of chunk.split("\n")) {
+            if (line.startsWith("event:")) ev = line.slice(6).trim();
+            if (line.startsWith("data:")) dataLine += line.slice(5).trim();
+          }
+          if (!dataLine) continue;
+          const payload = JSON.parse(dataLine);
+
+          if (ev === "thinking") {
+            liveAssistant.thinking += payload.delta;
+            thinkEl.classList.remove("hidden");
+            thinkEl.querySelector(".block-body").textContent = liveAssistant.thinking;
+          } else if (ev === "text") {
+            liveAssistant.content += payload.delta;
+            bodyEl.innerHTML = renderMarkdown(liveAssistant.content);
+          } else if (ev === "tool_start") {
+            const tc = { id: payload.id, name: payload.name, arguments: payload.arguments, done: false };
+            liveAssistant.tool_calls.push(tc);
+            const card = createToolCard(tc);
+            toolCards.set(payload.id, { card, tc });
+            toolsEl.appendChild(card);
+          } else if (ev === "tool_end") {
+            const entry = toolCards.get(payload.id);
+            if (entry) {
+              Object.assign(entry.tc, { result: payload.result, is_error: payload.is_error, images: payload.images || [], done: true });
+              const fresh = createToolCard(entry.tc);
+              entry.card.replaceWith(fresh);
+              entry.card = fresh;
+            }
+          } else if (ev === "usage") {
+            state.currentSession.stats = {
+              input_tokens: payload.total_input_tokens,
+              output_tokens: payload.total_output_tokens,
+            };
+            renderFooter();
+          } else if (ev === "done") {
+            if (payload.session_name) state.currentSession.name = payload.session_name;
+            await refreshDocument();
+            state.sessions = await fetchSessions();
+            renderSessionDropdown();
+            refreshOfficeStatus();
+          } else if (ev === "error") {
+            liveAssistant.content += `\n\n**Error:** ${payload.message}`;
+            bodyEl.innerHTML = renderMarkdown(liveAssistant.content);
+            toast(payload.message, true);
+          }
+          scrollBottom();
+        }
+      }
+    } catch (err) {
+      if (err.name !== "AbortError") {
+        toast(err.message, true);
+        liveAssistant.content += `\n\n**Error:** ${err.message}`;
+        bodyEl.innerHTML = renderMarkdown(liveAssistant.content);
+      }
+    } finally {
+      setStreaming(false);
+      state.abortCtrl = null;
+    }
+  }
+
+  async function stopGeneration() {
+    if (!state.currentSession) return;
+    try {
+      await api("/api/chat/stop", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ session_id: state.currentSession.id }),
+      });
+    } catch {}
+    if (state.abortCtrl) state.abortCtrl.abort();
+  }
+
+  async function uploadFiles(fileList) {
+    const arr = Array.from(fileList || []);
+    if (!arr.length) return;
+    for (const f of arr) {
+      const fd = new FormData();
+      fd.append("file", f);
+      try {
+        const res = await api("/api/files/upload", { method: "POST", body: fd });
+        toast(`已上傳：${res.path}`);
+      } catch (err) {
+        toast(`上傳失敗：${err.message}`, true);
+      }
+    }
+    if (state.activeTab === "files") loadFiles();
+  }
+
+  async function loadFiles() {
+    try {
+      const data = await api("/api/files");
+      const files = data.files || [];
+      if (!files.length) {
+        $("filesList").innerHTML = `<div class="hint" style="padding:12px 0;">尚無檔案。</div>`;
+        return;
+      }
+      $("filesList").innerHTML = files.map((f) => `
+        <div class="file-row">
+          <div class="file-meta">
+            <div class="file-name">${escHtml(f.path)}</div>
+            <div class="file-sub">${fmtBytes(f.size)} • ${escHtml(f.modified_at)}</div>
+          </div>
+          <div class="file-actions">
+            <button class="btn-outline" data-ref="${escHtml(f.path)}">引用</button>
+            <a class="btn-outline" style="text-decoration:none;font-size:12px;" href="/api/files/download?path=${encodeURIComponent(f.path)}">下載</a>
+            <button class="btn-outline" style="color:var(--err);" data-del="${escHtml(f.path)}">刪</button>
+          </div>
+        </div>
+      `).join("");
+      $("filesList").querySelectorAll("[data-ref]").forEach((btn) => {
+        btn.onclick = () => {
+          $("chatInput").value += ($("chatInput").value ? " " : "") + btn.dataset.ref;
+          setTab("chat");
+          $("chatInput").focus();
+        };
+      });
+      $("filesList").querySelectorAll("[data-del]").forEach((btn) => {
+        btn.onclick = async () => {
+          await api(`/api/files?path=${encodeURIComponent(btn.dataset.del)}`, { method: "DELETE" });
+          toast("已刪除檔案");
+          loadFiles();
+        };
+      });
+    } catch (err) {
+      toast(err.message, true);
+    }
+  }
+
+  async function loadConfig() {
+    const cfg = await api("/api/config");
+    state.config = cfg;
+    $("cfgBaseUrl").value = cfg.litellm_base_url || "";
+    $("cfgApiKey").value = cfg.litellm_api_key || "";
+    $("cfgChatModel").value = cfg.chat_model || "";
+    $("cfgTemp").value = cfg.temperature ?? 0.2;
+    $("cfgThinking").value = cfg.thinking_effort || "none";
+    $("cfgOcrModel").value = cfg.ocr_model || "";
+    $("cfgOcrBaseUrl").value = cfg.ocr_base_url || "";
+    $("cfgOcrApiKey").value = cfg.ocr_api_key || "";
+    $("cfgOcrConcurrency").value = cfg.ocr_concurrency ?? 4;
+    $("cfgDriverMode").value = cfg.driver_mode || "auto";
+    $("cfgUseHttps").value = cfg.use_https || "auto";
+    $("mcpEndpointDisplay").value = `${window.location.origin}/mcp`;
+    $("cfgSearchProvider").value = cfg.web_search_provider || "duckduckgo";
+    $("cfgSearchKey").value = cfg.web_search_api_key || "";
+    $("cfgAllowRawCom").checked = !!cfg.allow_raw_com_exec;
+    renderFooter();
+  }
+
+  async function saveConfigFromUI() {
+    const payload = {
+      litellm_base_url: $("cfgBaseUrl").value.trim(),
+      litellm_api_key: $("cfgApiKey").value.trim(),
+      chat_model: $("cfgChatModel").value.trim(),
+      temperature: parseFloat($("cfgTemp").value || "0.2"),
+      thinking_effort: $("cfgThinking").value,
+      ocr_model: $("cfgOcrModel").value.trim(),
+      ocr_base_url: $("cfgOcrBaseUrl").value.trim(),
+      ocr_api_key: $("cfgOcrApiKey").value.trim(),
+      ocr_concurrency: parseInt($("cfgOcrConcurrency").value || "4", 10),
+      driver_mode: $("cfgDriverMode").value,
+      use_https: $("cfgUseHttps").value,
+      web_search_provider: $("cfgSearchProvider").value,
+      web_search_api_key: $("cfgSearchKey").value.trim(),
+      allow_raw_com_exec: $("cfgAllowRawCom").checked,
+    };
+    state.config = await api("/api/config", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    renderFooter();
+    toast("設定已儲存");
+  }
+
+  async function loadSkills() {
+    const skills = await api("/api/skills");
+    if (!skills.length) {
+      $("skillsList").innerHTML = `<div class="hint">尚無 Skills。</div>`;
+      return;
+    }
+    $("skillsList").innerHTML = skills.map((s) => `
+      <div class="file-row">
+        <div class="file-meta">
+          <div class="file-name">${escHtml(s.name)}</div>
+          <div class="file-sub">${escHtml(s.filename)} • ${fmtBytes(s.size)}</div>
+        </div>
+        <div class="file-actions">
+          <button class="btn-outline" data-edit-skill="${escHtml(s.name)}">編輯</button>
+          <button class="btn-outline" style="color:var(--err);" data-del-skill="${escHtml(s.name)}">刪</button>
+        </div>
+      </div>
+    `).join("");
+    const map = new Map(skills.map((s) => [s.name, s]));
+    $("skillsList").querySelectorAll("[data-edit-skill]").forEach((b) => {
+      b.onclick = () => {
+        const sk = map.get(b.dataset.editSkill);
+        $("skillName").value = sk.name;
+        $("skillContent").value = sk.content || "";
+      };
+    });
+    $("skillsList").querySelectorAll("[data-del-skill]").forEach((b) => {
+      b.onclick = async () => {
+        await api(`/api/skills/${encodeURIComponent(b.dataset.delSkill)}`, { method: "DELETE" });
+        toast("已刪除 Skill");
+        loadSkills();
+      };
+    });
+  }
+
+  // Event bindings
+  $("tabChat").onclick = () => {
+    if (state.activeTab !== "chat") {
+      setTab("chat");
+    } else {
+      $("sessionDropdown").classList.toggle("hidden");
+    }
+  };
+  $("tabFiles").onclick = () => setTab("files");
+  $("tabSettings").onclick = () => setTab("settings");
+  $("btnNewSession").onclick = newSession;
+  $("btnDeleteSession").onclick = deleteCurrentSession;
+  $("btnClearChat").onclick = clearCurrentChat;
+  $("btnRefreshOffice").onclick = refreshOfficeStatus;
+  $("btnTrackChanges").onclick = async () => {
+    const next = $("btnTrackChanges").dataset.enabled !== "1";
+    try {
+      await api("/api/office/word/track-changes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled: next }),
+      });
+      await refreshOfficeStatus();
+    } catch (err) {
+      toast(err.message, true);
+    }
+  };
+  $("btnFollow").onclick = () => {
+    state.followMode = !state.followMode;
+    $("btnFollow").style.color = state.followMode ? "var(--accent)" : "var(--text-muted)";
+    toast(state.followMode ? "自動偵測 Office 狀態：開" : "自動偵測 Office 狀態：關");
+  };
+  $("btnTheme").onclick = () => {
+    const cur = document.documentElement.getAttribute("data-theme") || "dark";
+    applyTheme(cur === "dark" ? "light" : "dark");
+  };
+  $("btnSend").onclick = sendMessage;
+  $("btnStop").onclick = stopGeneration;
+  $("chatInput").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      sendMessage();
+    }
+  });
+  $("btnAttach").onclick = () => $("chatFileInput").click();
+  $("chatFileInput").onchange = (e) => { uploadFiles(e.target.files); e.target.value = ""; };
+  $("btnUploadFiles").onclick = () => $("filesUploadInput").click();
+  $("filesUploadInput").onchange = (e) => { uploadFiles(e.target.files); e.target.value = ""; };
+  $("btnRefreshFiles").onclick = loadFiles;
+  $("btnSaveConfig").onclick = () => saveConfigFromUI().catch((e) => toast(e.message, true));
+  $("btnCopyMcp").onclick = async () => {
+    const snippet = JSON.stringify({
+      mcpServers: {
+        "toolmen-offic-agent": {
+          type: "http",
+          url: `${window.location.origin}/mcp`,
+        },
+      },
+    }, null, 2);
+    try {
+      await navigator.clipboard.writeText(snippet);
+      toast("已複製 MCP JSON 設定");
+    } catch {
+      toast("複製失敗，請手動複製網址", true);
+    }
+  };
+  $("btnTestConn").onclick = async () => {
+    $("testConnStatus").textContent = "測試中…";
+    try {
+      await saveConfigFromUI();
+      const res = await api("/api/config/test", { method: "POST" });
+      $("testConnStatus").textContent = res.ok
+        ? `✔ 連線成功（共 ${res.count} 個模型）`
+        : `✖ ${res.error}`;
+      $("testConnStatus").style.color = res.ok ? "var(--ok)" : "var(--err)";
+    } catch (err) {
+      $("testConnStatus").textContent = `✖ ${err.message}`;
+      $("testConnStatus").style.color = "var(--err)";
+    }
+  };
+  $("btnSaveSkill").onclick = async () => {
+    const name = $("skillName").value.trim();
+    const content = $("skillContent").value;
+    if (!name) return toast("請輸入 Skill 名稱", true);
+    await api("/api/skills", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, content }),
+    });
+    toast("Skill 已儲存");
+    loadSkills();
+  };
+  $("btnImportSkill").onclick = () => $("skillFileInput").click();
+  $("skillFileInput").onchange = async (e) => {
+    const f = e.target.files?.[0];
+    if (!f) return;
+    $("skillName").value = f.name.replace(/\.md$/i, "");
+    $("skillContent").value = await f.text();
+    e.target.value = "";
+  };
+  $("lightbox").onclick = () => $("lightbox").classList.remove("show");
+  document.addEventListener("mousedown", (e) => {
+    if (!$("sessionWrap").contains(e.target)) $("sessionDropdown").classList.add("hidden");
+  });
+
+  // Drag & drop upload
+  let dragDepth = 0;
+  window.addEventListener("dragenter", (e) => {
+    if (!e.dataTransfer?.types?.includes("Files")) return;
+    e.preventDefault(); dragDepth++; $("dropOverlay").classList.add("show");
+  });
+  window.addEventListener("dragover", (e) => {
+    if (e.dataTransfer?.types?.includes("Files")) e.preventDefault();
+  });
+  window.addEventListener("dragleave", () => {
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) $("dropOverlay").classList.remove("show");
+  });
+  window.addEventListener("drop", (e) => {
+    if (!e.dataTransfer?.files?.length) return;
+    e.preventDefault(); dragDepth = 0; $("dropOverlay").classList.remove("show");
+    uploadFiles(e.dataTransfer.files);
+  });
+
+  // Init
+  applyTheme(localStorage.getItem("toolmen-theme") || "dark");
+  $("btnFollow").style.color = "var(--accent)";
+  if (window.OfficeJsDriver) {
+    window.OfficeJsDriver.init(() => refreshOfficeStatus());
+  }
+  state.ready = (async () => {
+    await loadConfig();
+    await refreshDocument();
+    await loadSessions();
+    await refreshOfficeStatus();
+    state.pollTimer = setInterval(() => {
+      if (state.followMode && !document.hidden && !state.isStreaming) {
+        refreshOfficeStatus();
+      }
+    }, 5000);
+  })();
+})();
+</script>
+</body>
+</html>

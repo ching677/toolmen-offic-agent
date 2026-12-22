@@ -1,0 +1,10 @@
+.venv/
+.env
+data/
+uploads/
+workspace/
+__pycache__/
+*.pyc
+.pytest_cache/
+build/
+dist/

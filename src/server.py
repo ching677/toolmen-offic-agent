@@ -1,0 +1,384 @@
+from __future__ import annotations
+
+import asyncio
+import ipaddress
+import socket
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any, AsyncIterator
+from urllib.parse import urlsplit
+
+from fastapi import FastAPI, File, HTTPException, Query, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from openai import AsyncOpenAI
+from pydantic import BaseModel
+from starlette.routing import Route
+
+from .agent import request_stop, run_agent_turn
+from .config import (
+    SCREENSHOTS_DIR,
+    STATIC_DIR,
+    UPLOADS_DIR,
+    WORKSPACE_DIR,
+    ensure_dirs,
+    load_config,
+    safe_resolve_path,
+    save_config,
+)
+from .driver import get_unified_office_status
+from .mcp_mount import mcp_asgi_app, mcp_lifespan
+from .office_js_bridge import office_js_bridge
+from .scope import resolve_document, same_document
+from .storage import (
+    clear_session,
+    create_session,
+    delete_session,
+    delete_skill,
+    get_session,
+    list_sessions,
+    list_skills,
+    save_session,
+    save_skill,
+)
+from .tool_registry import execute_tool_async
+from .tools_common import list_files
+
+ensure_dirs()
+
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    async with mcp_lifespan():
+        yield
+
+
+app = FastAPI(title="toolmen-offic-agent", version="0.2.0", lifespan=_lifespan)
+
+
+def _is_local_host(hostname: str | None) -> bool:
+    """IP literals, localhost and this machine's name. Any other name may be DNS rebinding."""
+    if not hostname:
+        return False
+    if hostname in ("localhost", socket.gethostname().lower()):
+        return True
+    try:
+        ipaddress.ip_address(hostname)
+        return True
+    except ValueError:
+        return False
+
+
+class SameOriginOnly:
+    """Stop websites open in the user's browser from calling this unauthenticated server.
+
+    Without it any page could read the API key from /api/config or drive Office through /mcp.
+    The web UI and the Office sidebars are same-origin; MCP clients send no Origin header.
+    """
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] in ("http", "websocket"):
+            headers = dict(scope["headers"])
+            host = headers.get(b"host", b"").decode("latin-1").lower()
+            origin = headers.get(b"origin", b"").decode("latin-1").lower()
+            try:
+                allowed = _is_local_host(urlsplit(f"//{host}").hostname) and (
+                    not origin or urlsplit(origin).netloc == host
+                )
+            except ValueError:
+                allowed = False
+            if not allowed:
+                if scope["type"] == "websocket":
+                    await receive()
+                    await send({"type": "websocket.close", "code": 1008})
+                else:
+                    await PlainTextResponse("Cross-origin request blocked", 403)(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+
+app.add_middleware(SameOriginOnly)
+
+
+# Route /mcp and /mcp/ directly into StreamableHTTPSessionManager (no 307 redirect).
+app.router.routes.append(
+    Route("/mcp", endpoint=mcp_asgi_app, methods=["GET", "POST", "DELETE"])
+)
+app.router.routes.append(
+    Route("/mcp/", endpoint=mcp_asgi_app, methods=["GET", "POST", "DELETE"])
+)
+
+app.mount("/screenshots", StaticFiles(directory=str(SCREENSHOTS_DIR)), name="screenshots")
+app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+
+class ChatRequest(BaseModel):
+    session_id: str | None = None
+    message: str
+    host: str | None = None
+    document_url: str = ""
+
+
+class StopRequest(BaseModel):
+    session_id: str
+
+
+class SessionCreateRequest(BaseModel):
+    name: str | None = None
+    host: str | None = None
+    document_url: str = ""
+
+
+class SkillSaveRequest(BaseModel):
+    name: str
+    content: str
+
+
+class TrackChangesRequest(BaseModel):
+    enabled: bool
+
+
+@app.get("/", response_class=HTMLResponse)
+async def index() -> HTMLResponse:
+    html_file = STATIC_DIR / "index.html"
+    if not html_file.exists():
+        return HTMLResponse("<h1>index.html missing</h1>", status_code=500)
+    # Office caches scripts; after an update a stale driver would not match this page.
+    version = int((STATIC_DIR / "officejs-driver.js").stat().st_mtime)
+    html = html_file.read_text(encoding="utf-8")
+    return HTMLResponse(html.replace("officejs-driver.js", f"officejs-driver.js?v={version}", 1))
+
+
+@app.get("/commands.html", response_class=HTMLResponse)
+async def commands_html() -> HTMLResponse:
+    f = STATIC_DIR / "commands.html"
+    if not f.exists():
+        return HTMLResponse("<!DOCTYPE html><html><body></body></html>")
+    return HTMLResponse(f.read_text(encoding="utf-8"))
+
+
+# --- Office.js Dual-Driver WebSocket ---
+@app.websocket("/ws/officejs")
+async def ws_officejs(websocket: WebSocket) -> None:
+    await websocket.accept()
+    try:
+        while True:
+            payload = await websocket.receive_json()
+            if not isinstance(payload, dict):
+                continue
+            if payload.get("type") == "hello":
+                try:
+                    host = office_js_bridge.register(websocket, payload)
+                    await websocket.send_json({"type": "hello_ack", "host": host})
+                except ValueError as exc:
+                    await websocket.send_json({"type": "error", "error": str(exc)})
+            else:
+                office_js_bridge.handle_message(websocket, payload)
+    except WebSocketDisconnect:
+        pass
+    finally:
+        office_js_bridge.unregister(websocket)
+
+
+# --- Office Live Status ---
+@app.get("/api/office/status")
+async def api_office_status() -> dict[str, Any]:
+    return await get_unified_office_status(load_config())
+
+
+async def _document(host: str, url: str) -> dict[str, str] | None:
+    try:
+        return await resolve_document(load_config(), host, url)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/office/document")
+async def api_office_document(host: str = Query(...), url: str = Query("")) -> dict[str, Any]:
+    return {"host": host, "doc": await _document(host, url)}
+
+
+@app.post("/api/office/word/track-changes")
+async def api_word_track_changes(body: TrackChangesRequest) -> dict[str, Any]:
+    import json
+
+    res = await execute_tool_async("word_set_track_changes", {"enabled": body.enabled}, load_config())
+    if res["is_error"]:
+        raise HTTPException(status_code=400, detail=res["text"])
+    return json.loads(res["text"])
+
+
+# --- Config ---
+@app.get("/api/config")
+async def api_get_config() -> dict[str, Any]:
+    return load_config().to_dict()
+
+
+@app.post("/api/config")
+async def api_save_config(payload: dict[str, Any]) -> dict[str, Any]:
+    cfg = save_config(payload)
+    return cfg.to_dict()
+
+
+@app.post("/api/config/test")
+async def api_test_config() -> dict[str, Any]:
+    cfg = load_config()
+    if not cfg.litellm_base_url:
+        raise HTTPException(status_code=400, detail="LITELLM_BASE_URL is empty")
+    try:
+        client = AsyncOpenAI(
+            base_url=cfg.litellm_base_url,
+            api_key=cfg.litellm_api_key or "EMPTY",
+            timeout=15.0,
+        )
+        models = await client.models.list()
+        model_ids = [m.id for m in models.data[:50]]
+        return {"ok": True, "models": model_ids, "count": len(models.data)}
+    except Exception as exc:
+        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+
+
+# --- Sessions ---
+@app.get("/api/sessions")
+async def api_list_sessions() -> list[dict[str, Any]]:
+    return list_sessions()
+
+
+@app.post("/api/sessions")
+async def api_create_session(body: SessionCreateRequest | None = None) -> dict[str, Any]:
+    if body is None:
+        return create_session()
+    doc = await _document(body.host, body.document_url) if body.host else None
+    return create_session(body.name, body.host, doc)
+
+
+@app.get("/api/sessions/{session_id}")
+async def api_get_session(session_id: str) -> dict[str, Any]:
+    try:
+        return get_session(session_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.delete("/api/sessions/{session_id}")
+async def api_delete_session(session_id: str) -> dict[str, Any]:
+    try:
+        ok = delete_session(session_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not ok:
+        raise HTTPException(status_code=404, detail="Session not found")
+    return {"deleted": True}
+
+
+@app.post("/api/sessions/{session_id}/clear")
+async def api_clear_session(session_id: str) -> dict[str, Any]:
+    try:
+        return clear_session(session_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+# --- Chat SSE ---
+@app.post("/api/chat")
+async def api_chat(body: ChatRequest) -> StreamingResponse:
+    if not body.message.strip():
+        raise HTTPException(status_code=400, detail="Message cannot be empty")
+    # A sidebar says which file it is in; that decides what the chat may edit.
+    doc = await _document(body.host, body.document_url) if body.host else None
+    session = None
+    if body.session_id:
+        try:
+            session = get_session(body.session_id)
+        except FileNotFoundError:
+            pass
+    if session is None or (body.host and session.get("host") != body.host):
+        session = create_session(host=body.host, doc=doc)
+    elif body.host and doc and not same_document(session.get("doc"), doc):
+        session["doc"] = doc  # the file was saved under another name
+        save_session(session)
+
+    cfg = load_config()
+    return StreamingResponse(
+        run_agent_turn(session, body.message, cfg),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Session-Id": session["id"],
+        },
+    )
+
+
+@app.post("/api/chat/stop")
+async def api_chat_stop(body: StopRequest) -> dict[str, Any]:
+    return {"stopped": request_stop(body.session_id)}
+
+
+# --- Files ---
+@app.get("/api/files")
+async def api_list_files(folder: str = Query("all")) -> dict[str, Any]:
+    return list_files(folder)
+
+
+@app.post("/api/files/upload")
+async def api_upload_file(file: UploadFile = File(...)) -> dict[str, Any]:
+    ensure_dirs()
+    safe_name = Path(file.filename or "upload.bin").name
+    if not safe_name:
+        raise HTTPException(status_code=400, detail="Invalid filename")
+    dest = (UPLOADS_DIR / safe_name).resolve()
+    if dest.parent != UPLOADS_DIR.resolve():
+        raise HTTPException(status_code=400, detail="Invalid filename path")
+    data = await file.read()
+    dest.write_bytes(data)
+    return {"name": safe_name, "path": f"uploads/{safe_name}", "size": len(data)}
+
+
+@app.get("/api/files/download")
+async def api_download_file(path: str = Query(...)) -> FileResponse:
+    try:
+        target = safe_resolve_path(path, base_dirs=(UPLOADS_DIR, WORKSPACE_DIR), must_exist=True)
+    except (ValueError, FileNotFoundError) as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return FileResponse(str(target), filename=target.name)
+
+
+@app.delete("/api/files")
+async def api_delete_file(path: str = Query(...)) -> dict[str, Any]:
+    try:
+        target = safe_resolve_path(path, base_dirs=(UPLOADS_DIR, WORKSPACE_DIR), must_exist=True)
+    except (ValueError, FileNotFoundError) as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    target.unlink()
+    return {"deleted": True, "path": path}
+
+
+# --- Skills ---
+@app.get("/api/skills")
+async def api_list_skills() -> list[dict[str, Any]]:
+    return list_skills()
+
+
+@app.post("/api/skills")
+async def api_save_skill(body: SkillSaveRequest) -> dict[str, Any]:
+    try:
+        return save_skill(body.name, body.content)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.delete("/api/skills/{name}")
+async def api_delete_skill(name: str) -> dict[str, Any]:
+    try:
+        ok = delete_skill(name)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not ok:
+        raise HTTPException(status_code=404, detail="Skill not found")
+    return {"deleted": True}

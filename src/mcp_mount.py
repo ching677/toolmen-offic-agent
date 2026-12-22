@@ -1,0 +1,83 @@
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+from typing import Any, AsyncIterator
+
+import mcp.types as types
+from mcp.server.lowlevel import Server
+from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
+
+from .config import load_config
+from .tool_registry import TOOL_SCHEMAS, execute_tool_async
+
+
+async def _on_list_tools(
+    _ctx: Any,
+    _params: types.PaginatedRequestParams | None,
+) -> types.ListToolsResult:
+    tools = [
+        types.Tool(
+            name=s["function"]["name"],
+            description=s["function"].get("description", ""),
+            input_schema=s["function"].get("parameters", {"type": "object", "properties": {}}),
+        )
+        for s in TOOL_SCHEMAS
+    ]
+    return types.ListToolsResult(tools=tools)
+
+
+async def _on_call_tool(
+    _ctx: Any,
+    params: types.CallToolRequestParams,
+) -> types.CallToolResult:
+    cfg = load_config()
+    res = await execute_tool_async(params.name, dict(params.arguments or {}), cfg)
+    content: list[types.TextContent | types.ImageContent] = [
+        types.TextContent(type="text", text=res["text"])
+    ]
+    for img in res.get("images", []):
+        if img.get("base64"):
+            content.append(
+                types.ImageContent(
+                    type="image",
+                    data=img["base64"],
+                    mime_type=img.get("mime_type", "image/png"),
+                )
+            )
+    return types.CallToolResult(content=content, is_error=bool(res.get("is_error", False)))
+
+
+mcp_server = Server(
+    "toolmen-offic-agent",
+    version="0.2.0",
+    on_list_tools=_on_list_tools,
+    on_call_tool=_on_call_tool,
+)
+
+_session_manager: StreamableHTTPSessionManager | None = None
+
+
+class _McpAsgiApp:
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if _session_manager is None:
+            raise RuntimeError("MCP session manager is not running.")
+        await _session_manager.handle_request(scope, receive, send)
+
+
+mcp_asgi_app = _McpAsgiApp()
+
+
+@asynccontextmanager
+async def mcp_lifespan() -> AsyncIterator[None]:
+    global _session_manager
+    manager = StreamableHTTPSessionManager(
+        app=mcp_server,
+        json_response=True,
+        stateless=True,
+    )
+    _session_manager = manager
+    try:
+        async with manager.run():
+            yield
+    finally:
+        _session_manager = None
