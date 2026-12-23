@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import math
 import os
 import uuid
 from contextlib import contextmanager
@@ -703,16 +704,26 @@ def _slide_numbers(pres: Any, slide_indices: list[int] | None, default: list[int
     return targets
 
 
-def _check_shape(sh: Any, path: str, size: tuple[float, float], texts: list[Any]) -> list[dict[str, Any]]:
+def _check_shape(sh: Any, size: tuple[float, float], texts: list[Any]) -> list[dict[str, Any]]:
     found: list[dict[str, Any]] = []
     name = str(sh.Name)
+    if int(sh.Type) == MSO_GROUP:
+        return found  # its parts are looked at one by one
     left, top, width, height = float(sh.Left), float(sh.Top), float(sh.Width), float(sh.Height)
-    if "." not in path and (left < -2 or top < -2 or left + width > size[0] + 2 or top + height > size[1] + 2):
-        bounds = [round(v, 1) for v in (left, top, left + width, top + height)]
-        found.append({"type": "overflow", "shape": name, "bounds": bounds, "slide_size": [round(v, 1) for v in size]})
-    if int(sh.Type) == MSO_GROUP or not sh.HasTextFrame:
+    turn = math.radians(float(sh.Rotation))
+    half_w = (abs(width * math.cos(turn)) + abs(height * math.sin(turn))) / 2
+    half_h = (abs(width * math.sin(turn)) + abs(height * math.cos(turn))) / 2
+    x, y = left + width / 2, top + height / 2
+    bounds = (x - half_w, y - half_h, x + half_w, y + half_h)
+    frame = sh.TextFrame if sh.HasTextFrame else None
+    if sh.HasTable or sh.HasChart or (frame is not None and frame.HasText):
+        outside = bounds[0] < -2 or bounds[1] < -2 or bounds[2] > size[0] + 2 or bounds[3] > size[1] + 2
+    else:  # decoration may run over the edge on purpose, as long as some of it is on the slide
+        outside = bounds[2] < 0 or bounds[3] < 0 or bounds[0] > size[0] or bounds[1] > size[1]
+    if outside:
+        found.append({"type": "overflow", "shape": name, "bounds": [round(v, 1) for v in bounds], "slide_size": [round(v, 1) for v in size]})
+    if frame is None:
         return found
-    frame = sh.TextFrame
     if not frame.HasText:
         # A shape without text is decoration. An empty placeholder shows "Click to add text" while editing.
         if int(sh.Type) == MSO_PLACEHOLDER and int(sh.PlaceholderFormat.ContainedType) == 1:
@@ -725,7 +736,12 @@ def _check_shape(sh: Any, path: str, size: tuple[float, float], texts: list[Any]
     x, y, w, h = float(words.BoundLeft), float(words.BoundTop), float(words.BoundWidth), float(words.BoundHeight)
     if h > height + 2 or w > width + 2:
         found.append({"type": "text_overflow", "shape": name, "text_size": [round(w, 1), round(h, 1)], "box": [round(width, 1), round(height, 1)]})
-    texts.append((name, x, y, x + w, y + h))
+    try:
+        faint = float(sh.TextFrame2.TextRange.Font.Fill.Transparency) >= 0.5  # a large number behind the title, say
+    except Exception:
+        faint = False
+    if not faint:
+        texts.append((name, x, y, x + w, y + h))
     return found
 
 
@@ -741,8 +757,8 @@ def _ppt_verify_slides_sync(
         for idx in targets:
             texts: list[Any] = []
             found: list[dict[str, Any]] = []
-            for shape_path, sh in _iter_shapes_recursive(pres.Slides(idx + 1).Shapes):
-                found += _check_shape(sh, shape_path, size, texts)
+            for _path, sh in _iter_shapes_recursive(pres.Slides(idx + 1).Shapes):
+                found += _check_shape(sh, size, texts)
             for i, (n1, l1, t1, r1, b1) in enumerate(texts):
                 for n2, l2, t2, r2, b2 in texts[i + 1 :]:
                     across, down = min(r1, r2) - max(l1, l2), min(b1, b2) - max(t1, t2)

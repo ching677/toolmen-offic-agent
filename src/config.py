@@ -287,7 +287,7 @@ any_folder: ContextVar[bool] = ContextVar("any_folder", default=False)
 # No macro formats: Office runs the macros of a file that a program opens.
 _READABLE = {
     ".pptx", ".potx", ".docx", ".dotx", ".xlsx", ".csv", ".pdf",
-    ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tif", ".tiff", ".webp",
+    ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tif", ".tiff", ".webp", ".svg",
 }  # fmt: skip
 
 

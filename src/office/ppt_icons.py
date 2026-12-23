@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import uuid
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable
 
@@ -35,6 +36,26 @@ def search(keyword: str, style: str) -> list[str]:
 
     names = sorted(best, key=rank)
     return [f"{n}-{best[n]}-{style}" for n in names]
+
+
+@lru_cache(maxsize=400)
+def find(keyword: str, style: str) -> tuple[str, bytes]:
+    """(name, SVG drawn in currentColor) of the best icon for a word, or of exactly the icon named, as in "mdi:rocket-launch"."""
+    try:
+        if exact := re.fullmatch(r"([a-z0-9-]+):([a-z0-9-]+)", keyword):
+            family, name = exact.groups()
+        else:
+            names = [keyword] if _NAME.fullmatch(f"fluent:{keyword}") else search(keyword, style)
+            if not names:
+                raise ValueError(f"No icon found for {keyword!r}. Try one common English word, such as 'people', 'money' or 'clock'.")
+            family, name = "fluent", names[0]
+        reply = httpx.get(f"{API}/{family}/{name}.svg", params={"height": 96}, timeout=15.0)
+        if reply.status_code == 404:
+            raise ValueError(f"No icon named {keyword!r}")
+        reply.raise_for_status()
+    except httpx.HTTPError as exc:
+        raise ValueError(f"The icon service cannot be reached ({type(exc).__name__}); icons need an internet connection") from exc
+    return name, reply.content
 
 
 def _insert_sync(files: list[str], name: str, keyword: str, slide_index: int, box: tuple[float, ...], pres_name: str | None) -> dict[str, Any]:
