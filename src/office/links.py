@@ -49,13 +49,17 @@ def _nth(items: Any, index: int | None) -> Any:
 
 
 def _point(link: Any, address: str, place: str) -> None:
-    """The unused half is emptied first: in Excel, emptying it last also clears the other one."""
+    """Excel forgets one half when the other is emptied; PowerPoint empties a half only while the other is set."""
     if address:
-        link.SubAddress = ""
         link.Address = address
+        link.SubAddress = ""
+        if not link.Address:
+            link.Address = address
     else:
-        link.Address = ""
         link.SubAddress = place
+        link.Address = ""
+        if not link.SubAddress:
+            link.SubAddress = place
 
 
 # --- Word ---------------------------------------------------------------------
