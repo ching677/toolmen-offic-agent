@@ -22,8 +22,17 @@ def action_of(name: str, args: dict[str, Any]) -> str:
     return str(args.get("action") or _DEFAULT_ACTION.get(name) or "").lower()
 
 
+def opens_file(name: str) -> bool:
+    return name.endswith("_open_or_new") or name == "word_compare"
+
+
+def leaves_open_file(name: str) -> bool:
+    """Writes files, but the open one keeps its content."""
+    return name.endswith("_save") or name == "word_mail_merge"
+
+
 def changes_file(name: str, args: dict[str, Any]) -> bool:
-    if host_for_tool(name, args) is None or name in READ_ONLY or name.endswith("_open_or_new"):
+    if host_for_tool(name, args) is None or name in READ_ONLY or opens_file(name):
         return False
     return action_of(name, args) not in _READ_ACTIONS and not args.get("dry_run")
 
@@ -82,7 +91,7 @@ def approval(
     reason, card = risk(name, args), describe(name, args)
     if name == "save_skill":  # it steers later chats, so the user reads it first
         return {**card, "risk": "之後的對話都可以用這個技能，請先看過內容", "key": name}
-    if host and name.endswith("_open_or_new"):
+    if host and opens_file(name):
         if "open" in allowed:
             return None
         return {**_open_card(name, args), "risk": None, "key": "open", "always": "這個對話都允許開檔案"}
@@ -101,6 +110,9 @@ def approval(
 
 def _open_card(name: str, args: dict[str, Any]) -> dict[str, Any]:
     app = HOST_LABELS[host_for_tool(name, args)]
+    if name == "word_compare":
+        versions = f"{args.get('original', '')} ↔ {args.get('revised') or '目前的檔案'}"
+        return {"title": "比較兩份文件", "lines": [versions, "差異會顯示在一個新的 Word 檔案，兩份原檔都不變"]}
     if path := str(args.get("path") or ""):
         return {"title": f"打開 {app} 檔案", "lines": [path]}
     template = args.get("template")
@@ -156,6 +168,13 @@ _LABELS = {
     "excel_hyperlinks": "超連結",
     "word_breaks": "分頁與分節",
     "ppt_import_slides": "從別的簡報帶入投影片",
+    "ppt_effects": "切換與動畫",
+    "word_compare": "比較兩份文件",
+    "word_form_fields": "填寫表單欄位",
+    "word_mail_merge": "依名單製作文件",
+    "word_equation": "數學公式",
+    "excel_visual_format": "視覺化格式",
+    "excel_page_setup": "列印設定",
     "excel_set_cell_range": "寫入儲存格",
     "excel_clear_range": "清除儲存格",
     "excel_copy_to": "複製範圍",
@@ -197,6 +216,16 @@ _ACTIONS = {
     "save_copy": "另存一份",
     "export_pdf": "匯出 PDF",
     "isolate": "獨立成一節",
+    "transition": "切換效果",
+    "animate": "加入動畫",
+    "fill": "填寫",
+    "run": "開始製作",
+    "set": "設定",
+    "color_scale": "色階",
+    "data_bar": "資料橫條",
+    "icon_set": "圖示",
+    "sparkline": "走勢圖",
+    "clear": "清除",
 }
 _HIDDEN = {"action", "doc_name", "pres_name", "workbook_name", "document", "app_name", "allow_overwrite"}
 

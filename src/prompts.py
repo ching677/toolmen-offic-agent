@@ -28,17 +28,20 @@ def build_system_prompt(
 4. **Word Alignment & Structure Tools**:
    - When appending/inserting paragraphs in Word, always specify `alignment` explicitly (`"left"` / `"justify"` for body text, `"center"` only for titles/captions). Never rely on inheriting the previous paragraph's alignment.
    - Batch paragraph writes go inside one `UndoRecord`, so the user can press Ctrl+Z once to undo.
-   - Use dedicated tools for images (`word_insert_image`), headers/footers & page numbers (`word_header_footer`), margins/orientation (`word_page_setup`), page and section breaks or one landscape page (`word_breaks`), links (`word_hyperlinks`), borders around the page such as for certificates (`word_page_border`), table merges (`word_table_merge`), and Table of Contents (`word_update_toc`).
+   - Use dedicated tools for images (`word_insert_image`), headers/footers & page numbers (`word_header_footer`), margins/orientation (`word_page_setup`), page and section breaks or one landscape page (`word_breaks`), links (`word_hyperlinks`), borders around the page such as for certificates (`word_page_border`), table merges (`word_table_merge`), Table of Contents (`word_update_toc`) and equations (`word_equation`, never typed as plain text).
+   - Fill in forms with `word_form_fields`. For one file per person in a list, put `{{column name}}` in the document and use `word_mail_merge`: show the user the preview before `run`. To see what changed between two versions use `word_compare`.
 5. **PowerPoint Best Practices**:
    - Always check slide dimensions (`ppt_get_info`) before placing shapes so elements fit inside the canvas.
    - `ppt_list_slide_shapes` and `ppt_read_slide` traverse GroupShapes recursively and return dotted `shape_path` (e.g., `"2.0"`). Pass `shape_path` to `ppt_edit_slide_text` to edit text inside groups, and use `paragraphs` for multi-paragraph bullets/indentation/mixed fonts.
    - `ppt_edit_chart` supports `has_legend`, `has_data_labels`, and `series_colors`.
+   - Add transitions and animations (`ppt_effects`) only when the user asks for them.
    - To reuse slides of another deck, use `ppt_import_slides` rather than rebuilding them.
    - Run `ppt_verify_slides` and `ppt_screenshot` after building or editing slides.
 6. **Excel Safety & Advanced Features**:
    - Write formulas (`=SUM(...)`) rather than hardcoded calculated values where appropriate.
    - Keep `allow_overwrite=false` unless you have confirmed with the user that existing non-empty cells may be overwritten.
    - Use `cells` in `excel_set_cell_range` for per-cell styles and notes/comments, `excel_manage_cells` for merge/unmerge/conditional formatting/data validation, and `excel_manage_objects` for charts, tables, and PivotTables (`add_pivot`/`delete_pivot`).
+   - `excel_visual_format` makes colour scales, data bars, icons and sparklines. Before printing or exporting a wide sheet, set `excel_page_setup` (`fit_wide=1`, repeated `title_rows`).
    - `excel_screenshot` includes row/column headings (`A/B/C`, `1/2/3`) by default and supports multi-page `pages` (e.g. `"1-3"` or `"all"`).
 7. **PDF & Chandra OCR**:
    - Use `read_pdf(path, mode="auto")`. It extracts text via PyMuPDF first and automatically falls back to Chandra OCR (via LiteLLM) for scanned pages, replacement characters, or PDFs missing CJK ToUnicode maps.

@@ -2,127 +2,15 @@
 
 from __future__ import annotations
 
-import gc
-import json
-import uuid
-
 import pymupdf
 import pytest
 
-from src import tool_registry
-from src.com_worker import run_com
-from src.config import WORKSPACE_DIR
-from src.office import files, links, ppt_slides, word_layout
-from src.office.common import get_active_app, get_or_launch_app
+from src.office import excel_look, files, links, ppt_effects, ppt_slides, word_forms, word_layout, word_math
+
+from tests.office_live import _excel, _ppt, _word, call, excel, fails, folder, ppt, word  # noqa: F401
 
 pytest.importorskip("win32com.client")
-MODULES = (files, links, word_layout, ppt_slides)
-
-
-def call(tool, **args):
-    out = tool_registry.execute_tool(tool, args)
-    assert not out["is_error"], (tool, out["text"])
-    return json.loads(out["text"])
-
-
-def fails(tool, **args):
-    out = tool_registry.execute_tool(tool, args)
-    assert out["is_error"], (tool, out["text"])
-    return out["text"]
-
-
-@pytest.fixture
-def folder():
-    import shutil
-
-    path = WORKSPACE_DIR / f"_test_{uuid.uuid4().hex[:8]}"
-    path.mkdir(parents=True)
-    yield path
-    shutil.rmtree(path, ignore_errors=True)
-
-
-def _host(prog_id, collection):
-    """An app in which a test makes its own files. It is quit afterwards only if it was not running before."""
-    names = []
-
-    def start():
-        app, new = get_or_launch_app(prog_id)
-        return new
-
-    launched = run_com(start)
-
-    def do(fn, name=None):
-        def inner():
-            app, _ = get_or_launch_app(prog_id)
-            return fn(app if name is None else getattr(app, collection)(name))
-        return run_com(inner)
-
-    def stop():
-        app = get_active_app(prog_id)
-        items = getattr(app, collection)
-        for i in range(items.Count, 0, -1):
-            if str(items(i).Name) in names:
-                items(i).Saved = True
-                items(i).Close(*([] if collection == "Presentations" else [False]))
-        if launched and not items.Count:
-            app.Quit()
-
-    do.names = names
-    return do, stop
-
-
-@pytest.fixture(scope="module")
-def word():
-    do, stop = _host("Word.Application", "Documents")
-
-    def new(*paragraphs):
-        def make(app):
-            doc = app.Documents.Add()
-            doc.Content.Text = "\r".join(paragraphs)
-            return str(doc.Name)
-        do.names.append(do(make))
-        return do.names[-1]
-
-    do.new = new
-    yield do
-    run_com(stop)
-    run_com(gc.collect)
-
-
-@pytest.fixture(scope="module")
-def excel():
-    do, stop = _host("Excel.Application", "Workbooks")
-
-    def new():
-        do.names.append(do(lambda app: str(app.Workbooks.Add().Name)))
-        return do.names[-1]
-
-    do.new = new
-    yield do
-    run_com(stop)
-    run_com(gc.collect)
-
-
-@pytest.fixture(scope="module")
-def ppt():
-    if run_com(lambda: get_active_app("PowerPoint.Application") is not None):
-        pytest.skip("PowerPoint is in use")
-    do, stop = _host("PowerPoint.Application", "Presentations")
-
-    def new(*titles):
-        def make(app):
-            pres = app.Presentations.Add(-1)
-            for i, title in enumerate(titles):
-                pres.Slides.AddSlide(i + 1, pres.SlideMaster.CustomLayouts(6)).Shapes.Title.TextFrame.TextRange.Text = title
-            return str(pres.Name)
-        name = do(make)
-        do.names.append(name)
-        return name
-
-    do.new = new
-    yield do
-    run_com(stop)
-    run_com(gc.collect)
+MODULES = (files, links, word_layout, ppt_slides, ppt_effects, excel_look, word_forms, word_math)
 
 
 # --- save and export ----------------------------------------------------------

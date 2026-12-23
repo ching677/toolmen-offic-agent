@@ -11,7 +11,7 @@ from . import config
 from .com_worker import run_com
 from .office import excel, powerpoint, word
 from .office_js_bridge import host_for_tool
-from .permissions import changes_file
+from .permissions import changes_file, leaves_open_file
 from .scope import _DOC_ARG, same_document
 
 KEEP_PER_CHAT = 10
@@ -29,7 +29,7 @@ def folder(session_id: str) -> Path:
 
 def edits_document(name: str, args: dict[str, Any], host: str, doc: dict[str, Any]) -> bool:
     """Whether this call may change the chat's own file."""
-    if host_for_tool(name, args) != host or not changes_file(name, args) or name.endswith("_save"):
+    if host_for_tool(name, args) != host or not changes_file(name, args) or leaves_open_file(name):
         return False
     target = args.get("document" if name == "office_exec_com" else _DOC_ARG[host]) or ""
     return str(target).strip().lower() in {doc["name"].lower(), (doc["path"] or doc["name"]).lower()}
