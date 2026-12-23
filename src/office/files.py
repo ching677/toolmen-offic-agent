@@ -61,8 +61,11 @@ def user_path(path: str, doc: Any = None, must_exist: bool = False) -> Path:
         target = next((f / p for f in folders if (f / p).is_file()), folders[0] / p)
     else:
         target = folders[0] / p
+    open_folder = config.is_open_folder(target)
     target = target.resolve()
-    if not any(target.is_relative_to(f.resolve()) for f in folders):
+    if not open_folder and not any(target.is_relative_to(f.resolve()) for f in folders):
+        if config.any_folder.get():
+            raise ValueError(f"{target} cannot be used. Allowed are {config.MCP_FOLDERS}")
         raise ValueError(
             "That folder is not allowed. Use the open file's folder, Documents, Desktop, Downloads, uploads/ or workspace/: "
             + ", ".join(str(f) for f in folders)

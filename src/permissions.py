@@ -154,6 +154,7 @@ _LABELS = {
     "ppt_edit_chart": "修改圖表",
     "ppt_add_slides": "新增投影片",
     "ppt_build_slides": "製作多張投影片",
+    "ppt_create_deck": "製作整份簡報",
     "ppt_set_shape": "修改物件外觀",
     "ppt_connect": "加入連接線",
     "ppt_arrange": "排列物件",

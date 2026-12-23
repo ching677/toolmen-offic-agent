@@ -107,6 +107,8 @@ def tools_for_host(host: str | None, cfg: AppConfig) -> list[dict[str, Any]]:
     if host == "powerpoint" or (host and cfg.cross_app_edit):
         if effective_driver(cfg) == "com":
             tools = [*tools, deck.SCHEMA]
+    if host:  # it writes files anywhere the agent says; a sidebar works in its own open file
+        tools = [s for s in tools if s["function"]["name"] != "ppt_create_deck"]
     if not host or cfg.cross_app_edit:
         return tools
     return [

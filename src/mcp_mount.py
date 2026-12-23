@@ -8,7 +8,7 @@ from mcp.server.lowlevel import Server
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 
 from . import __version__
-from .config import load_config
+from .config import any_folder, load_config
 from .office_js_bridge import host_for_tool
 from .permissions import READ_ONLY
 from .tool_registry import available_tools, execute_tool_async
@@ -39,6 +39,7 @@ async def _on_call_tool(
     params: types.CallToolRequestParams,
 ) -> types.CallToolResult:
     cfg = load_config()
+    any_folder.set(True)
     res = await execute_tool_async(params.name, dict(params.arguments or {}), cfg)
     content: list[types.TextContent | types.ImageContent] = [
         types.TextContent(type="text", text=res["text"])
@@ -63,6 +64,10 @@ mcp_server = Server(
         "use these tools instead of scripts or your own Office automation, which open extra windows. "
         "Start with word_get_info, ppt_get_info or excel_get_info. Work in the file that is open; open or create another "
         "one only when the user asks for it or none is open, and only once per task. "
+        "To make a whole new presentation, use ppt_create_deck: one call writes the file from a JSON description, without "
+        "opening PowerPoint; edit the JSON and call again to change it. Files may be anywhere in the user's folders; give full paths. "
+        "ppt_verify_slides and ppt_screenshot take `path` to check a file that is not open, also from several agents at once. "
+        "Do not start PowerPoint from a script of your own: its Quit() closes the files in use here. "
         "Check the result with the screenshot tools rather than by converting files."
     ),
     on_list_tools=_on_list_tools,

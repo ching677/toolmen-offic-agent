@@ -7,7 +7,7 @@ from typing import Any, Callable
 from .config import AppConfig, load_config
 from .driver import effective_driver
 from .ocr import pdf_to_images, read_pdf
-from .office import excel, excel_analysis, excel_data, excel_look, files, links, powerpoint, ppt_design, ppt_effects, ppt_icons, ppt_slides
+from .office import excel, excel_analysis, excel_data, excel_look, files, links, powerpoint, ppt_deck, ppt_design, ppt_effects, ppt_icons, ppt_slides
 from .office import selection, templates, word, word_forms, word_layout, word_math, word_refs, word_review
 from .office.schema import tool as _fn
 from .office_js_bridge import host_for_tool, office_js_bridge
@@ -381,7 +381,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     # --- PowerPoint COM ---
     _fn(
         "ppt_open_or_new",
-        "Open a .pptx file from uploads/ or workspace/, or create a new presentation, blank or from a saved template, in visible PowerPoint. Only when the user wants a new or another file, or none is open; otherwise edit the open one. Once per task.",
+        "Open a .pptx file, or create a new presentation, blank or from a saved template, in visible PowerPoint. Only when the user wants a new or another file, or none is open; otherwise edit the open one. Once per task.",
         {"path": {"type": "string"}, "template": {"type": "string", "description": "Template file name, for a new presentation"}},
     ),
     _fn(
@@ -452,9 +452,14 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     ),
     _fn(
         "ppt_add_element",
-        "Add a textbox, geometric shape, table, or image to a 0-based slide.",
+        "Add a textbox, geometric shape, table, or image to a 0-based slide, or many things at once with elements.",
         {
             "slide_index": {"type": "integer"},
+            "elements": {
+                "type": "array",
+                "items": {"type": "object"},
+                "description": "Instead of the fields below: the same elements as in ppt_add_slides. One mistake adds none.",
+            },
             "element_type": {"type": "string", "enum": ["textbox", "shape", "table", "image"]},
             "left": {"type": "number", "default": 50},
             "top": {"type": "number", "default": 100},
@@ -474,7 +479,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
             "alignment": {"type": "string", "default": "left"},
             "pres_name": {"type": "string"},
         },
-        ["slide_index", "element_type"],
+        ["slide_index"],
     ),
     _fn(
         "ppt_delete_shape",
@@ -544,26 +549,29 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     ),
     _fn(
         "ppt_verify_slides",
-        "Check slides for out-of-bounds overflow, overlapping text boxes, and empty placeholder shapes.",
+        "Check slides for shapes outside the slide, text that does not fit its box, text on top of text, and empty placeholders.",
         {
-            "slide_indices": {"type": "array", "items": {"type": "integer"}},
+            "slide_indices": {"type": "array", "items": {"type": "integer"}, "description": "Default: all"},
+            "path": {"type": "string", "description": "Check this .pptx file instead; it is not opened on screen"},
             "pres_name": {"type": "string"},
         },
     ),
     _fn(
         "ppt_screenshot",
-        "Export PowerPoint slides natively via Slide.Export to PNG images (works on PowerPoint 2019+).",
+        "Pictures of slides as PowerPoint draws them. Look at a whole deck with overview=true first, then at single slides.",
         {
-            "slide_indices": {"type": "array", "items": {"type": "integer"}},
+            "slide_indices": {"type": "array", "items": {"type": "integer"}, "description": "Default: the first, or all with overview"},
+            "overview": {"type": "boolean", "default": False, "description": "All slides, small, in one picture"},
+            "path": {"type": "string", "description": "Show this .pptx file instead; it is not opened on screen"},
             "width": {"type": "integer", "default": 1280},
-            "height": {"type": "integer", "default": 720},
+            "height": {"type": "integer", "description": "Default: in proportion"},
             "pres_name": {"type": "string"},
         },
     ),
     # --- Excel COM ---
     _fn(
         "excel_open_or_new",
-        "Open an .xlsx file from uploads/ or workspace/ or create a new workbook in visible Excel. Only when the user wants a new or another file, or none is open; otherwise edit the open one. Once per task.",
+        "Open an .xlsx file or create a new workbook in visible Excel. Only when the user wants a new or another file, or none is open; otherwise edit the open one. Once per task.",
         {"path": {"type": "string"}},
     ),
     _fn(
@@ -747,7 +755,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     ),
     _fn(
         "excel_import_csv",
-        "Import a CSV file from uploads/ or workspace/ into an Excel worksheet with type coercion.",
+        "Import a CSV file into an Excel worksheet with type coercion.",
         {
             "csv_path": {"type": "string"},
             "sheet": {},
@@ -775,7 +783,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
 # Newer features live in their own modules: SCHEMAS, HANDLERS, and READ_ONLY calls that change nothing.
 FEATURES = (
     word_review, word_refs, excel_data, excel_analysis, ppt_design, ppt_icons, selection, templates,
-    files, links, word_layout, ppt_slides, ppt_effects, excel_look, word_forms, word_math,
+    files, links, word_layout, ppt_slides, ppt_effects, ppt_deck, excel_look, word_forms, word_math,
 )
 for _module in FEATURES:
     TOOL_SCHEMAS += _module.SCHEMAS
@@ -827,7 +835,9 @@ def _build_handlers(cfg: AppConfig) -> dict[str, Callable[..., dict[str, Any]]]:
         "ppt_list_slide_shapes": powerpoint.ppt_list_slide_shapes,
         "ppt_read_slide": powerpoint.ppt_read_slide,
         "ppt_edit_slide_text": powerpoint.ppt_edit_slide_text,
-        "ppt_add_element": powerpoint.ppt_add_element,
+        "ppt_add_element": lambda elements=None, **kw: (
+            ppt_design.ppt_add_elements(elements, **kw) if elements else powerpoint.ppt_add_element(**kw)
+        ),
         "ppt_delete_shape": powerpoint.ppt_delete_shape,
         "ppt_manage_slides": powerpoint.ppt_manage_slides,
         "ppt_edit_master": powerpoint.ppt_edit_master,

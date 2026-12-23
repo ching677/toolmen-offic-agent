@@ -588,6 +588,33 @@ def _footer_state(pres: Any, position: int) -> dict[str, Any]:
     return {}
 
 
+def _ppt_add_elements_sync(elements: list[Any], slide_index: int, pres_name: str | None = None) -> dict[str, Any]:
+    _, pres = _get_ppt_and_pres(pres_name)
+    slide = _slide(pres, slide_index)
+    width, height = float(pres.PageSetup.SlideWidth), float(pres.PageSetup.SlideHeight)
+    plan = []
+    for n, raw in enumerate(elements):
+        try:
+            plan.append(_check_element(raw, width, height))
+        except (ValueError, FileNotFoundError) as exc:
+            raise type(exc)(f"elements[{n}]: {exc}. Nothing was added.") from None
+    made: list[Any] = []
+    warnings = []
+    try:
+        for spec in plan:
+            sh, warning = _put_element(pres, slide, spec)
+            made.append(sh)
+            warnings.append(warning)
+    except Exception:
+        for sh in reversed(made):
+            sh.Delete()
+        raise
+    out: dict[str, Any] = {"slide_index": int(slide_index), "added": [{"shape_index": _index_of(slide, sh), "name": str(sh.Name)} for sh in made]}
+    if any(warnings):
+        out["warnings"] = [w for w in warnings if w]
+    return out
+
+
 def _ppt_add_slides_sync(
     slides: list[dict[str, Any]],
     position: int | None = None,
@@ -1659,6 +1686,10 @@ def ppt_read_template(pres_name: str | None = None) -> dict[str, Any]:
     return run_com(_ppt_read_template_sync, pres_name)
 
 
+def ppt_add_elements(elements: list[Any], **kwargs: Any) -> dict[str, Any]:
+    return run_com(_ppt_add_elements_sync, elements, **kwargs)
+
+
 def ppt_add_slides(**kwargs: Any) -> dict[str, Any]:
     return run_com(_ppt_add_slides_sync, **kwargs)
 
@@ -1733,7 +1764,7 @@ SCHEMAS: list[dict[str, Any]] = [
                                     "type": _p("string", *TYPE_MATCHES),
                                     "text": _STR,
                                     "paragraphs": _PARAGRAPHS,
-                                    "image": {"type": "string", "description": "File in uploads/ or workspace/."},
+                                    "image": {"type": "string", "description": "Path of the picture."},
                                     "alt_text": _STR,
                                     "data": _TABLE,
                                     **_CHART,

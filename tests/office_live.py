@@ -73,7 +73,7 @@ class Host:
                 continue
             item = items(i)
             if self.collection == "Presentations":
-                if item.Tags(TAG):
+                if item.Tags(TAG) or str(item.FullName) in self.names:
                     item.Saved = -1
                     item.Close()
             elif str(item.Name) in self.names:

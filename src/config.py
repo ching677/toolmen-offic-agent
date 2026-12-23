@@ -4,6 +4,8 @@ import json
 import os
 import shutil
 import sys
+import tempfile
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 from typing import Any
@@ -279,6 +281,30 @@ def _is_within(path: Path, base: Path) -> bool:
         return False
 
 
+# On for calls that come in over MCP. The agent on the other side works in the user's project folders and can
+# reach them without us, so sending it through uploads/ only makes it copy files around. The sidebar stays limited.
+any_folder: ContextVar[bool] = ContextVar("any_folder", default=False)
+# No macro formats: Office runs the macros of a file that a program opens.
+_READABLE = {
+    ".pptx", ".potx", ".docx", ".dotx", ".xlsx", ".csv", ".pdf",
+    ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tif", ".tiff", ".webp",
+}  # fmt: skip
+
+
+MCP_FOLDERS = "full paths on this computer, except Windows, Program Files and AppData (the Temp folder is fine)"
+
+
+def is_open_folder(path: Path) -> bool:
+    """Whether an MCP call may use this full path: a drive of this computer, outside system and program data."""
+    if not any_folder.get() or not path.is_absolute() or str(path).startswith(("\\\\", "//")):
+        return False  # a network address would send the user's Windows login to that server
+    full = path.resolve()
+    if _is_within(full, Path(tempfile.gettempdir())):
+        return True
+    closed = ("SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramData", "APPDATA", "LOCALAPPDATA")
+    return not any(_is_within(full, Path(os.environ[name])) for name in closed if os.environ.get(name))
+
+
 def safe_resolve_path(
     user_path: str,
     base_dirs: tuple[Path, ...] = (UPLOADS_DIR, WORKSPACE_DIR),
@@ -294,8 +320,11 @@ def safe_resolve_path(
 
     p = Path(raw)
     if p.is_absolute():
+        readable = not for_write and p.suffix.lower() in _READABLE and is_open_folder(p)
         resolved = p.resolve()
-        if not any(_is_within(resolved, b) for b in base_dirs):
+        if not readable and not any(_is_within(resolved, b) for b in base_dirs):
+            if any_folder.get() and not for_write:
+                raise ValueError(f"This file cannot be used: {raw}. Allowed are {MCP_FOLDERS}, of these types: {' '.join(sorted(_READABLE))}")
             allowed = ", ".join(str(b) for b in base_dirs)
             raise ValueError(f"Path outside allowed directories ({allowed}): {raw}")
         if must_exist and not resolved.exists():

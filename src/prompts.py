@@ -35,6 +35,7 @@ def build_system_prompt(
    - `ppt_list_slide_shapes` and `ppt_read_slide` traverse GroupShapes recursively and return dotted `shape_path` (e.g., `"2.0"`). Pass `shape_path` to `ppt_edit_slide_text` to edit text inside groups, and use `paragraphs` for multi-paragraph bullets/indentation/mixed fonts.
    - `ppt_edit_chart` supports `has_legend`, `has_data_labels`, and `series_colors`.
    - Add transitions and animations (`ppt_effects`) only when the user asks for them.
+   - Never add things one call at a time: `ppt_add_slides` takes several slides, and `ppt_add_element` several `elements`, in one call.
    - To reuse slides of another deck, use `ppt_import_slides` rather than rebuilding them.
    - Run `ppt_verify_slides` and `ppt_screenshot` after building or editing slides.
 6. **Excel Safety & Advanced Features**:

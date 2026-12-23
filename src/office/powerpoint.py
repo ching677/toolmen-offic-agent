@@ -3,11 +3,15 @@ from __future__ import annotations
 import base64
 import os
 import uuid
-from typing import Any
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any, Iterator
+
+from PIL import Image, ImageDraw, ImageFont
 
 from ..com_worker import run_com
 from ..config import SCREENSHOTS_DIR, ensure_dirs, safe_resolve_path
-from .common import bgr_to_hex, get_active_app, get_or_launch_app, hex_to_bgr
+from .common import bgr_to_hex, get_active_app, get_or_launch_app, hex_to_bgr, win32com
 
 # PowerPoint COM explicit integer constants
 PP_ALIGN = {
@@ -662,96 +666,163 @@ def _ppt_edit_chart_sync(
     return {"action": act, "slide_index": int(slide_index), "shape_index": idx_out}
 
 
+@contextmanager
+def _deck(path: str | None, pres_name: str | None) -> Iterator[Any]:
+    """The open presentation, or the file at `path`, opened without a window and closed again."""
+    if not path:
+        yield _get_ppt_and_pres(pres_name)[1]
+        return
+    from .files import user_path  # files imports this module
+
+    file = user_path(path, must_exist=True)
+    if file.suffix.lower() not in (".pptx", ".potx"):
+        raise ValueError(f"Not a .pptx file: {file}")
+    app = get_active_app("PowerPoint.Application")
+    launched = app is None
+    if app is None:
+        app = win32com.client.DispatchEx("PowerPoint.Application")
+    pres = next((p for p in app.Presentations if str(p.FullName).lower() == str(file).lower()), None)
+    opened = pres is None
+    try:
+        if opened:
+            pres = app.Presentations.Open(str(file), MSO_TRUE, MSO_FALSE, MSO_FALSE)  # read-only, no window
+        yield pres
+    finally:
+        if opened and pres is not None:
+            pres.Close()
+        if launched and app.Presentations.Count == 0:
+            app.Quit()
+
+
+def _slide_numbers(pres: Any, slide_indices: list[int] | None, default: list[int]) -> list[int]:
+    total = int(pres.Slides.Count)
+    targets = slide_indices if slide_indices is not None else [i for i in default if i < total]
+    for idx in targets:
+        if not 0 <= idx < total:
+            raise ValueError(f"slide_index {idx} out of range (0-{total - 1})")
+    return targets
+
+
+def _check_shape(sh: Any, path: str, size: tuple[float, float], texts: list[Any]) -> list[dict[str, Any]]:
+    found: list[dict[str, Any]] = []
+    name = str(sh.Name)
+    left, top, width, height = float(sh.Left), float(sh.Top), float(sh.Width), float(sh.Height)
+    if "." not in path and (left < -2 or top < -2 or left + width > size[0] + 2 or top + height > size[1] + 2):
+        bounds = [round(v, 1) for v in (left, top, left + width, top + height)]
+        found.append({"type": "overflow", "shape": name, "bounds": bounds, "slide_size": [round(v, 1) for v in size]})
+    if int(sh.Type) == MSO_GROUP or not sh.HasTextFrame:
+        return found
+    frame = sh.TextFrame
+    if not frame.HasText:
+        # A shape without text is decoration. An empty placeholder shows "Click to add text" while editing.
+        if int(sh.Type) == MSO_PLACEHOLDER and int(sh.PlaceholderFormat.ContainedType) == 1:
+            found.append({"type": "empty_placeholder", "shape": name})
+        return found
+    if float(sh.Rotation) or int(frame.Orientation) != 1:
+        return found
+    # Where the words are, which can be more or much less than the box.
+    words = frame.TextRange
+    x, y, w, h = float(words.BoundLeft), float(words.BoundTop), float(words.BoundWidth), float(words.BoundHeight)
+    if h > height + 2 or w > width + 2:
+        found.append({"type": "text_overflow", "shape": name, "text_size": [round(w, 1), round(h, 1)], "box": [round(width, 1), round(height, 1)]})
+    texts.append((name, x, y, x + w, y + h))
+    return found
+
+
 def _ppt_verify_slides_sync(
     slide_indices: list[int] | None = None,
     pres_name: str | None = None,
+    path: str | None = None,
 ) -> dict[str, Any]:
-    _, pres = _get_ppt_and_pres(pres_name)
-    sw = float(pres.PageSetup.SlideWidth)
-    sh_h = float(pres.PageSetup.SlideHeight)
-    total = int(pres.Slides.Count)
-    targets = slide_indices if slide_indices is not None else list(range(total))
-    issues: list[dict[str, Any]] = []
-
-    for idx in targets:
-        if idx < 0 or idx >= total:
-            continue
-        slide = pres.Slides(idx + 1)
-        text_boxes: list[tuple[str, float, float, float, float]] = []
-        for i in range(1, slide.Shapes.Count + 1):
-            sh = slide.Shapes(i)
-            l, t, w, h = float(sh.Left), float(sh.Top), float(sh.Width), float(sh.Height)
-            name = str(sh.Name)
-            if l < -2 or t < -2 or l + w > sw + 2 or t + h > sh_h + 2:
-                issues.append(
-                    {
-                        "slide_index": idx,
-                        "type": "overflow",
-                        "shape": name,
-                        "bounds": [round(l, 1), round(t, 1), round(l + w, 1), round(t + h, 1)],
-                        "slide_size": [round(sw, 1), round(sh_h, 1)],
-                    }
-                )
-            if sh.HasTextFrame:
-                txt = str(sh.TextFrame.TextRange.Text or "").strip() if sh.TextFrame.HasText else ""
-                if not txt and w > 40 and h > 20:
-                    issues.append({"slide_index": idx, "type": "empty_text_shape", "shape": name})
-                elif txt:
-                    text_boxes.append((name, l, t, l + w, t + h))
-
-        for a_i in range(len(text_boxes)):
-            n1, l1, t1, r1, b1 = text_boxes[a_i]
-            for b_i in range(a_i + 1, len(text_boxes)):
-                n2, l2, t2, r2, b2 = text_boxes[b_i]
-                ox = min(r1, r2) - max(l1, l2)
-                oy = min(b1, b2) - max(t1, t2)
-                if ox > 8 and oy > 8:
-                    issues.append(
-                        {
-                            "slide_index": idx,
-                            "type": "overlap",
-                            "shapes": [n1, n2],
-                            "overlap_pt": [round(ox, 1), round(oy, 1)],
-                        }
-                    )
-
+    with _deck(path, pres_name) as pres:
+        size = (float(pres.PageSetup.SlideWidth), float(pres.PageSetup.SlideHeight))
+        targets = _slide_numbers(pres, slide_indices, list(range(int(pres.Slides.Count))))
+        issues: list[dict[str, Any]] = []
+        for idx in targets:
+            texts: list[Any] = []
+            found: list[dict[str, Any]] = []
+            for shape_path, sh in _iter_shapes_recursive(pres.Slides(idx + 1).Shapes):
+                found += _check_shape(sh, shape_path, size, texts)
+            for i, (n1, l1, t1, r1, b1) in enumerate(texts):
+                for n2, l2, t2, r2, b2 in texts[i + 1 :]:
+                    across, down = min(r1, r2) - max(l1, l2), min(b1, b2) - max(t1, t2)
+                    if across > 6 and down > 6:
+                        found.append({"type": "overlap", "shapes": [n1, n2], "overlap_pt": [round(across, 1), round(down, 1)]})
+            issues += [{"slide_index": idx, **f} for f in found]
     return {"checked_slides": len(targets), "issue_count": len(issues), "issues": issues}
+
+
+SHEET_COLUMNS, SHEET_ROWS, SHEET_THUMB = 3, 5, 480
+
+
+def _contact_sheets(files: list[tuple[int, Path]]) -> list[Path]:
+    """The slides in one picture, or several for a long deck, each with its number as the user sees it."""
+    out = []
+    per_sheet = SHEET_COLUMNS * SHEET_ROWS
+    for start in range(0, len(files), per_sheet):
+        part = files[start : start + per_sheet]
+        thumbs = []
+        for idx, file in part:
+            with Image.open(file) as picture:
+                size = (SHEET_THUMB, round(picture.height * SHEET_THUMB / picture.width))
+                thumbs.append((idx, picture.convert("RGB").resize(size, Image.Resampling.LANCZOS)))
+        high, gap, label = thumbs[0][1].height, 10, 22
+        columns = min(SHEET_COLUMNS, len(thumbs))
+        rows = -(-len(thumbs) // SHEET_COLUMNS)
+        sheet = Image.new("RGB", (columns * (SHEET_THUMB + gap) + gap, rows * (high + label + gap) + gap), "#6b7280")
+        draw = ImageDraw.Draw(sheet)
+        for n, (idx, picture) in enumerate(thumbs):
+            x = gap + n % SHEET_COLUMNS * (SHEET_THUMB + gap)
+            y = gap + n // SHEET_COLUMNS * (high + label + gap)
+            draw.text((x, y), f"{idx + 1}  (slide_index {idx})", fill="white", font=ImageFont.load_default(15))
+            sheet.paste(picture, (x, y + label))
+        out.append(SCREENSHOTS_DIR / f"ppt_{uuid.uuid4().hex[:8]}_overview.png")
+        sheet.save(out[-1])
+    return out
+
+
+def _picture(file: Path, **more: Any) -> dict[str, Any]:
+    with Image.open(file) as picture:
+        width, height = picture.size
+    return {
+        **more,
+        "path": os.path.abspath(str(file)),
+        "url": f"/screenshots/{file.name}",
+        "width": width,
+        "height": height,
+        "base64": base64.b64encode(file.read_bytes()).decode("ascii"),
+        "mime_type": "image/png",
+    }
 
 
 def _ppt_screenshot_sync(
     slide_indices: list[int] | None = None,
     width: int = 1280,
-    height: int = 720,
+    height: int | None = None,
     pres_name: str | None = None,
+    path: str | None = None,
+    overview: bool = False,
 ) -> dict[str, Any]:
     ensure_dirs()
-    _, pres = _get_ppt_and_pres(pres_name)
-    total = int(pres.Slides.Count)
-    targets = slide_indices if slide_indices is not None else [0]
-    run_tag = uuid.uuid4().hex[:8]
-    images: list[dict[str, Any]] = []
-
-    for idx in targets:
-        if idx < 0 or idx >= total:
-            raise ValueError(f"slide_index {idx} out of range (0-{total - 1})")
-        slide = pres.Slides(idx + 1)
-        filename = f"ppt_{run_tag}_s{idx}.png"
-        out_path = SCREENSHOTS_DIR / filename
-        abs_path = os.path.abspath(str(out_path))
-        slide.Export(abs_path, "PNG", int(width), int(height))
-        images.append(
-            {
-                "slide_index": idx,
-                "path": abs_path,
-                "url": f"/screenshots/{filename}",
-                "width": int(width),
-                "height": int(height),
-                "base64": base64.b64encode(out_path.read_bytes()).decode("ascii"),
-                "mime_type": "image/png",
-            }
-        )
-
-    return {"name": pres.Name, "total_slides": total, "images": images}
+    with _deck(path, pres_name) as pres:
+        total = int(pres.Slides.Count)
+        targets = _slide_numbers(pres, slide_indices, list(range(total)) if overview else [0])
+        ratio = float(pres.PageSetup.SlideHeight) / float(pres.PageSetup.SlideWidth)
+        run_tag = uuid.uuid4().hex[:8]
+        if overview:
+            width, height = SHEET_THUMB * 2, None  # small text stays readable when scaled down
+        files = []
+        for idx in targets:
+            file = SCREENSHOTS_DIR / f"ppt_{run_tag}_s{idx}.png"
+            pres.Slides(idx + 1).Export(os.path.abspath(str(file)), "PNG", int(width), int(height or round(width * ratio)))
+            files.append((idx, file))
+        name = str(pres.Name)
+    if not overview:
+        return {"name": name, "total_slides": total, "images": [_picture(f, slide_index=i) for i, f in files]}
+    sheets = _contact_sheets(files)
+    for _, file in files:
+        file.unlink(missing_ok=True)
+    return {"name": name, "total_slides": total, "images": [_picture(f) for f in sheets]}
 
 
 # Public COM-thread-safe wrappers
@@ -799,17 +870,9 @@ def ppt_edit_chart(**kwargs: Any) -> dict[str, Any]:
     return run_com(_ppt_edit_chart_sync, **kwargs)
 
 
-def ppt_verify_slides(
-    slide_indices: list[int] | None = None,
-    pres_name: str | None = None,
-) -> dict[str, Any]:
-    return run_com(_ppt_verify_slides_sync, slide_indices, pres_name)
+def ppt_verify_slides(**kwargs: Any) -> dict[str, Any]:
+    return run_com(_ppt_verify_slides_sync, timeout=180.0, **kwargs)
 
 
-def ppt_screenshot(
-    slide_indices: list[int] | None = None,
-    width: int = 1280,
-    height: int = 720,
-    pres_name: str | None = None,
-) -> dict[str, Any]:
-    return run_com(_ppt_screenshot_sync, slide_indices, width, height, pres_name)
+def ppt_screenshot(**kwargs: Any) -> dict[str, Any]:
+    return run_com(_ppt_screenshot_sync, timeout=180.0, **kwargs)

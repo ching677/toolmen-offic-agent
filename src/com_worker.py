@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import gc
 import queue
 import sys
@@ -34,6 +35,25 @@ def _extract_hresult(exc: Exception) -> int | None:
         if isinstance(hr, int):
             return hr
     return None
+
+
+# The object's file or program is gone: RPC server unavailable, call failed, disconnected, not connected.
+_GONE_HRESULTS = {-2147023174, -2147023170, -2147417848, -2147220995}
+_OBJECT_REQUIRED = -2146827864
+
+
+def _gone(exc: BaseException) -> bool:
+    if isinstance(exc, AttributeError):
+        # pywin32 reports any failed lookup this way, also when the program has just quit.
+        return str(exc).startswith("<unknown>.")
+    if pywintypes is None or not isinstance(exc, pywintypes.com_error):
+        return False
+    info = exc.excepinfo or ()
+    return (
+        exc.hresult in _GONE_HRESULTS
+        or (len(info) > 5 and info[5] == _OBJECT_REQUIRED)
+        or (len(info) > 2 and "Object does not exist" in str(info[2]))
+    )
 
 
 class ComWorker:
@@ -71,6 +91,13 @@ class ComWorker:
                     try:
                         result = self._execute_with_retry(fn, args, kwargs)
                     except BaseException as exc:
+                        if _gone(exc):
+                            lost = RuntimeError(
+                                "The file was closed, or the Office app quit, while this was running. Another program may be using "
+                                "Office too, such as a script that ends with Quit(). See what is open now, open the file again if "
+                                f"needed, and retry. ({exc})"
+                            )
+                            lost.__cause__, exc = exc, lost
                         # Office objects must be let go on this thread, not wherever the error ends up.
                         link: BaseException | None = exc
                         while link:
@@ -112,7 +139,7 @@ class ComWorker:
     ) -> T:
         self._ensure_started()
         future: Future[T] = Future()
-        self._queue.put((fn, args, kwargs, future))
+        self._queue.put((contextvars.copy_context().run, (fn, *args), kwargs, future))
         return future.result(timeout=timeout)
 
     async def arun(
@@ -124,7 +151,7 @@ class ComWorker:
     ) -> T:
         self._ensure_started()
         future: Future[T] = Future()
-        self._queue.put((fn, args, kwargs, future))
+        self._queue.put((contextvars.copy_context().run, (fn, *args), kwargs, future))
         wrapped = asyncio.wrap_future(future)
         return await asyncio.wait_for(wrapped, timeout=timeout)
 
