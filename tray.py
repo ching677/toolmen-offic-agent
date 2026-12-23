@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import ctypes
 import json
 import logging
 import logging.handlers
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -21,7 +23,7 @@ from typing import Any
 import uvicorn
 from PIL import Image
 
-from src import __version__, updates
+from src import __version__, ocr_dialog, updates
 from src.config import (
     BUNDLE_DIR,
     DATA_DIR,
@@ -241,14 +243,19 @@ def register_sidebar() -> None:
 
 
 class ServerRunner:
-    """Runs uvicorn in a thread so the tray can restart it in HTTP or HTTPS mode."""
+    """Runs the server in a thread.
+
+    The main port is what the Office sidebars open: HTTPS once the certificate is installed. The next port
+    always speaks plain HTTP, to this computer only, for MCP clients that do not trust that certificate.
+    """
 
     def __init__(self, host: str | None = None, port: int | None = None) -> None:
         self._host = host
         self._port = port
-        self._server: uvicorn.Server | None = None
+        self._servers: list[uvicorn.Server] = []
         self._thread: threading.Thread | None = None
         self.base_url = ""
+        self.mcp_url = ""
         self.is_https = False
 
     def start(self, use_https: str | None = None) -> None:
@@ -260,49 +267,76 @@ class ServerRunner:
         host, port = self._host or cfg.host, self._port or cfg.port
         cert, key = resolve_ssl_files(cfg)
 
-        server = uvicorn.Server(
-            uvicorn.Config(
-                app,
-                host=host,
-                port=port,
-                ssl_certfile=cert,
-                ssl_keyfile=key,
-                log_config=None,
-                access_log=False,
-                timeout_graceful_shutdown=3,  # open sidebars and chats must not block a restart
+        def make_server(**options: Any) -> uvicorn.Server:
+            return uvicorn.Server(
+                uvicorn.Config(
+                    app,
+                    log_config=None,
+                    access_log=False,
+                    lifespan="off",  # both share one, see serve()
+                    timeout_graceful_shutdown=3,  # open sidebars and chats must not block a restart
+                    **options,
+                )
             )
-        )
-        thread = threading.Thread(target=server.run, name="uvicorn", daemon=True)
+
+        server = make_server(host=host, port=port, ssl_certfile=cert, ssl_keyfile=key)
+        servers, jobs = [server], [server.serve]
+        mcp_socket = None
+        try:
+            mcp_socket = socket.create_server(("127.0.0.1", port + 1))
+        except (OSError, OverflowError) as exc:  # MCP still works on the main port
+            log.warning("Port %s is not available for MCP over HTTP: %s", port + 1, exc)
+        else:
+            servers.append(make_server())
+            jobs.append(lambda: servers[1].serve([mcp_socket]))
+
+        async def serve() -> None:
+            async with app.router.lifespan_context(app):
+                await asyncio.gather(*(job() for job in jobs))
+
+        def run() -> None:
+            try:
+                asyncio.run(serve())
+            finally:
+                if mcp_socket:
+                    mcp_socket.close()
+
+        thread = threading.Thread(target=run, name="uvicorn", daemon=True)
         thread.start()
         deadline = time.monotonic() + 30
-        while not server.started:
+        while not all(s.started for s in servers):
             if not thread.is_alive() or time.monotonic() > deadline:
-                server.should_exit = True
+                for s in servers:
+                    s.should_exit = True
                 raise RuntimeError(
                     f"無法在 {host}:{port} 啟動服務，這個 port 可能已被其他程式使用"
                     f"（例如另外執行的 run.py）。\n\n詳細記錄：{LOG_FILE}"
                 )
             time.sleep(0.05)
 
-        self._server, self._thread = server, thread
+        self._servers, self._thread = servers, thread
         self.is_https = bool(cert and key)
         self.base_url = build_base_url(host, port, self.is_https)
-        log.info("Serving %s (MCP: %s/mcp)", self.base_url, self.base_url)
+        self.mcp_url = build_base_url("127.0.0.1", port + 1, False) if mcp_socket else self.base_url
+        log.info("Serving %s (MCP: %s/mcp)", self.base_url, self.mcp_url)
 
     def stop(self) -> None:
-        if self._server and self._thread:
-            self._server.should_exit = True
+        for server in self._servers:
+            server.should_exit = True
+        if self._thread:
             self._thread.join(timeout=10)
-        self._server = self._thread = None
+        self._servers, self._thread = [], None
 
-    def switch(self, https: bool) -> None:
-        mode = "true" if https else "false"
+    def require_https(self) -> None:
+        """The sidebars only load over HTTPS. Older versions could be left in HTTP mode."""
+        if self.is_https:
+            return
         cfg = load_config()
-        cfg.use_https = mode
+        cfg.use_https = "true"
         resolve_ssl_files(cfg)  # raises before anything is stopped or saved if the cert is missing
         self.stop()
-        self.start(mode)
-        save_config({"use_https": mode})
+        self.start("true")
+        save_config({"use_https": "true"})
 
 
 class UpdateWatcher:
@@ -367,14 +401,9 @@ def build_menu(runner: ServerRunner, watcher: UpdateWatcher) -> Any:
         copy_to_clipboard(text)
         return "已複製到剪貼簿"
 
-    def switch(https: bool) -> str:
-        if runner.is_https != https:
-            runner.switch(https)
-        return f"目前網址：{runner.base_url}"
-
     def install_sidebar() -> str:
         try:
-            switch(True)
+            runner.require_https()
         except FileNotFoundError:
             return "請先安裝 Node.js，再執行：npx office-addin-dev-certs install，完成後重試"
         register_sidebar()
@@ -396,22 +425,10 @@ def build_menu(runner: ServerRunner, watcher: UpdateWatcher) -> Any:
             action(lambda: webbrowser.open(updates.DOWNLOAD_PAGE) and None),
             visible=lambda _: bool(watcher.found),
         ),
-        MenuItem("複製 MCP 網址", action(lambda: copy(f"{runner.base_url}/mcp"))),
-        MenuItem("複製 MCP JSON 設定", action(lambda: copy(build_mcp_json(runner.base_url)))),
+        MenuItem("複製 MCP 網址", action(lambda: copy(f"{runner.mcp_url}/mcp"))),
+        MenuItem("複製 MCP JSON 設定", action(lambda: copy(build_mcp_json(runner.mcp_url)))),
         Menu.SEPARATOR,
-        MenuItem(
-            "HTTPS 模式（Office 側邊欄用）",
-            action(lambda: switch(True)),
-            checked=lambda _: runner.is_https,
-            radio=True,
-        ),
-        MenuItem(
-            "HTTP 模式（MCP 用）",
-            action(lambda: switch(False)),
-            checked=lambda _: not runner.is_https,
-            radio=True,
-        ),
-        Menu.SEPARATOR,
+        MenuItem("OCR 設定…", action(ocr_dialog.open_window), visible=sys.platform == "win32"),
         MenuItem("安裝 Office 側邊欄", action(install_sidebar), visible=sys.platform == "win32"),
         Menu.SEPARATOR,
         MenuItem("開啟 uploads 資料夾", action(lambda: open_path(UPLOADS_DIR))),

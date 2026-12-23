@@ -2,20 +2,27 @@ from __future__ import annotations
 
 import base64
 import ctypes
+import datetime
 import json
 import socket
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import httpx
 import pymupdf as fitz
 import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 import tray
+from src import ocr_dialog
 from src.config import AppConfig, UPLOADS_DIR, WORKSPACE_DIR, safe_resolve_path
 from src.ocr import detect_garbled_or_empty_page, read_pdf
 from src.office.common import bgr_to_hex, hex_to_bgr
@@ -393,6 +400,78 @@ def test_server_runner_reports_busy_port():
         busy.listen()
         with pytest.raises(RuntimeError, match="port"):
             tray.ServerRunner("127.0.0.1", busy.getsockname()[1]).start("false")
+
+
+MCP_CALL = {
+    "headers": {"Accept": "application/json, text/event-stream"},
+    "json": {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
+}
+
+
+def _certificate(folder: Path) -> dict[str, str]:
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "localhost")])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    cert = (
+        x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key()).serial_number(1)
+        .not_valid_before(now - datetime.timedelta(days=1)).not_valid_after(now + datetime.timedelta(days=1))
+        .sign(key, hashes.SHA256())
+    )
+    (folder / "a.crt").write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    (folder / "a.key").write_bytes(
+        key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+    )
+    return {"ssl_certfile": str(folder / "a.crt"), "ssl_keyfile": str(folder / "a.key")}
+
+
+def test_sidebar_https_and_mcp_http_run_together(tmp_path, monkeypatch):
+    files = _certificate(tmp_path)
+    monkeypatch.setattr(tray, "load_config", lambda: AppConfig(**files))
+    port = _free_port()
+    runner = tray.ServerRunner("127.0.0.1", port)
+    try:
+        for _ in range(2):  # and again after a restart
+            runner.start("true")
+            assert (runner.base_url, runner.mcp_url) == (f"https://localhost:{port}", f"http://127.0.0.1:{port + 1}")
+            with ThreadPoolExecutor(4) as pool:
+                calls = [
+                    pool.submit(httpx.post, f"{url}/mcp", verify=False, timeout=20, **MCP_CALL)
+                    for url in (runner.base_url, runner.mcp_url) * 2
+                ]
+                assert [c.result().status_code for c in calls] == [200] * 4
+            assert httpx.get(f"{runner.base_url}/?host=word", verify=False).status_code == 200
+            blocked = httpx.get(f"{runner.mcp_url}/api/config", headers={"Origin": "https://evil.example"})
+            assert blocked.status_code == 403
+            runner.stop()
+    finally:
+        runner.stop()
+
+
+def test_mcp_uses_the_main_port_when_the_next_one_is_taken():
+    port = _free_port()
+    runner = tray.ServerRunner("127.0.0.1", port)
+    with socket.create_server(("127.0.0.1", port + 1)):
+        try:
+            runner.start("false")
+            assert runner.mcp_url == runner.base_url
+            assert httpx.post(f"{runner.mcp_url}/mcp", **MCP_CALL).status_code == 200
+        finally:
+            runner.stop()
+
+
+def test_ocr_settings_never_touch_the_chat_model():
+    cfg = AppConfig(litellm_base_url="http://a/v1", litellm_api_key="k1", ocr_model="chandra")
+    assert ocr_dialog.shown_values(cfg) == ("http://a/v1", "k1", "chandra")
+    linked = ocr_dialog.values_to_save(" http://a/v1 ", "k1", "chandra", cfg)
+    assert linked == {"ocr_base_url": "", "ocr_api_key": "", "ocr_model": "chandra"}
+    # Another server without a key must not receive the LiteLLM key.
+    other = AppConfig(**{**cfg.to_dict(), **ocr_dialog.values_to_save("http://b/v1", "", "m", cfg)})
+    assert (other.effective_ocr_base_url(), other.effective_ocr_api_key()) == ("http://b/v1", "EMPTY")
+    assert (other.litellm_base_url, other.litellm_api_key) == ("http://a/v1", "k1")
+    assert ocr_dialog.shown_values(other) == ("http://b/v1", "", "m")
+    for url, model in (("b/v1", "m"), ("", "m"), ("http://", "m"), ("http://b/v1", " ")):
+        with pytest.raises(ValueError):
+            ocr_dialog.values_to_save(url, "", model, cfg)
 
 
 def test_only_one_copy_per_port_and_the_port_frees_again():

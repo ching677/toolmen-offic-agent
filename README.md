@@ -84,7 +84,7 @@ Claude 和 ChatGPT 已經有官方的 Office 增益集，有帳號和額度時�
 
 **更新**：有新版時，系統匣會跳出通知（每天檢查一次 GitHub，可以在選單關閉）。從系統匣結束程式，下載新的 exe 取代舊的即可。設定和對話存在 `%LOCALAPPDATA%\ToolmenOfficeAgent`，不會遺失。
 
-右鍵點系統匣圖示可以安裝側邊欄、檢查新版、複製 MCP 設定、切換 HTTPS / HTTP、設定開機自動啟動或結束程式。
+右鍵點系統匣圖示可以安裝側邊欄、複製 MCP 設定、設定 OCR 模型、檢查新版、設定開機自動啟動或結束程式。
 
 ## 使用方式
 
@@ -124,27 +124,27 @@ Claude 和 ChatGPT 已經有官方的 Office 增益集，有帳號和額度時�
 
 ### 2. MCP
 
-以下指令擇一執行，網址請以系統匣選單「複製 MCP 網址」的結果為準。
+以下指令擇一執行，網址請以系統匣選單「複製 MCP 網址」的結果為準。側邊欄和 MCP 可以同時使用，不需要切換模式。
 
 **opencode**（v2）：
 
 ```powershell
-opencode mcp add toolmen-offic-agent --url https://localhost:8765/mcp --global
+opencode mcp add toolmen-offic-agent --url http://127.0.0.1:8766/mcp --global
 ```
 
 **Claude Code**：
 
 ```powershell
-claude mcp add --scope user --transport http toolmen-offic-agent https://localhost:8765/mcp
+claude mcp add --scope user --transport http toolmen-offic-agent http://127.0.0.1:8766/mcp
 ```
 
 **其他工具**：右鍵點系統匣圖示 → **複製 MCP JSON 設定**，貼到該工具的 MCP 設定。
 
 加入後重新開啟 agent，就能直接說「把我開著的 Word 標題改成標楷體」。
 
-出現憑證錯誤時，請在系統匣選單切換成 **HTTP 模式**，再重新複製設定。側邊欄需要 HTTPS，切換後會無法使用。
+以前設定的 `https://localhost:8765/mcp` 仍然可以用；出現憑證錯誤時，改用上面的網址。
 
-只用 MCP、不裝側邊欄時，如果要用 OCR 讀掃描檔，請把 `%LOCALAPPDATA%\ToolmenOfficeAgent` 裡的 `.env.example` 改名為 `.env`，填入 LiteLLM 設定後重新啟動程式。
+**讀掃描檔（OCR）**：MCP 不需要設定聊天模型，但 OCR 要有自己的模型。右鍵點系統匣圖示 → **OCR 設定…**，填入伺服器網址、API Key 和模型名稱，按「測試」成功後儲存。已經在側邊欄設定過就不用再填。
 
 ### 檔案放在哪裡
 
@@ -158,7 +158,7 @@ claude mcp add --scope user --transport http toolmen-offic-agent https://localho
 | 狀況 | 處理方式 |
 | --- | --- |
 | 無法啟動，顯示 port 被使用 | 程式可能已經在執行，先看系統匣有沒有圖示 |
-| 側邊欄空白或打不開 | 確認程式開著且為 HTTPS 模式。憑證約 30 天到期，重新執行 `npx office-addin-dev-certs install` 後重啟程式 |
+| 側邊欄空白或打不開 | 確認程式開著，並在系統匣選單再選一次 **安裝 Office 側邊欄**。憑證約 30 天到期，重新執行 `npx office-addin-dev-certs install` 後重啟程式 |
 | 勾選「自動開啟側邊欄」沒有作用 | 從 v0.6.0 之前的版本更新時，要再選一次 **安裝 Office 側邊欄**；勾選後檔案要存檔 |
 | 增益集清單找不到側邊欄 | 再選一次 **安裝 Office 側邊欄**，然後關閉所有 Office 視窗再重開 |
 | AI 抓不到開著的檔案 | 關閉 Office 裡的對話框、離開儲存格編輯狀態；程式和 Office 不要一個用系統管理員身分、一個不用 |
