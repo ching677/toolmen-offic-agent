@@ -58,6 +58,13 @@ async def _on_call_tool(
 mcp_server = Server(
     "toolmen-offic-agent",
     version=__version__,
+    instructions=(
+        "Works on the Word, PowerPoint and Excel files the user has open on this Windows computer. To create or edit such a file, "
+        "use these tools instead of scripts or your own Office automation, which open extra windows. "
+        "Start with word_get_info, ppt_get_info or excel_get_info. Work in the file that is open; open or create another "
+        "one only when the user asks for it or none is open, and only once per task. "
+        "Check the result with the screenshot tools rather than by converting files."
+    ),
     on_list_tools=_on_list_tools,
     on_call_tool=_on_call_tool,
 )

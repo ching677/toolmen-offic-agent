@@ -184,13 +184,22 @@ def _coerce_csv_value(raw: str) -> Any:
         return raw
 
 
+def _unused(app: Any) -> Any:
+    """The active workbook if it is new and still empty, so that asking twice does not pile up blank files."""
+    wb = app.ActiveWorkbook
+    if wb is None or wb.Path or not wb.Saved or wb.Sheets.Count != wb.Worksheets.Count:
+        return None
+    empty = all(not app.WorksheetFunction.CountA(ws.Cells) and not ws.Shapes.Count for ws in wb.Worksheets)
+    return wb if empty else None
+
+
 def _excel_open_or_new_sync(path: str | None = None) -> dict[str, Any]:
     app, launched = get_or_launch_app("Excel.Application")
     if path:
         abs_path = os.path.abspath(str(safe_resolve_path(path, must_exist=True)))
         wb = app.Workbooks.Open(abs_path)
     else:
-        wb = app.Workbooks.Add()
+        wb = _unused(app) or app.Workbooks.Add()
     app.Visible = True
     return {
         "name": wb.Name,

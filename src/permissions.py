@@ -80,6 +80,10 @@ def approval(
     reason, card = risk(name, args), describe(name, args)
     if name == "save_skill":  # it steers later chats, so the user reads it first
         return {**card, "risk": "之後的對話都可以用這個技能，請先看過內容", "key": name}
+    if host and name.endswith("_open_or_new"):
+        if "open" in allowed:
+            return None
+        return {**_open_card(name, args), "risk": None, "key": "open", "always": "這個對話都允許開檔案"}
     other = other_file(name, args, host) if changes_file(name, args) else None
     if other:
         app, file = other
@@ -91,6 +95,14 @@ def approval(
     if reason or (ask and "edits" not in allowed and changes_file(name, args)):
         return {**card, "risk": reason, "key": "edits", "always": "這個對話都允許"}
     return None
+
+
+def _open_card(name: str, args: dict[str, Any]) -> dict[str, Any]:
+    app = HOST_LABELS[host_for_tool(name, args)]
+    if path := str(args.get("path") or ""):
+        return {"title": f"打開 {app} 檔案", "lines": [path]}
+    template = args.get("template")
+    return {"title": f"開一個新的 {app} 檔案", "lines": [f"範本：{template}" if template else "空白檔案，不會動到現在的檔案"]}
 
 
 _LABELS = {

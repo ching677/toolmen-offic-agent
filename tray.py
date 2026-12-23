@@ -84,7 +84,73 @@ def is_first_instance(port: int) -> bool:
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.CreateMutexW.restype = ctypes.c_void_p
     _mutex_handle = kernel32.CreateMutexW(None, False, rf"Local\ToolmenOfficeAgent-{port}")
-    return ctypes.get_last_error() != 183  # ERROR_ALREADY_EXISTS
+    if ctypes.get_last_error() != 183:  # ERROR_ALREADY_EXISTS
+        return True
+    kernel32.CloseHandle(ctypes.c_void_p(_mutex_handle))  # keeping it would block a later try
+    _mutex_handle = None
+    return False
+
+
+def running_copy(port: int) -> tuple[list[int], Path] | None:
+    """(tray windows, exe) of the copy that serves this port."""
+    import win32api
+    import win32gui
+    import win32process
+
+    out = subprocess.run(
+        ["netstat", "-ano", "-p", "TCP"], capture_output=True, text=True, errors="replace", creationflags=subprocess.CREATE_NO_WINDOW
+    ).stdout
+    rows = [line.split() for line in out.splitlines()]
+    pids = {int(r[-1]) for r in rows if len(r) >= 5 and r[1].endswith(f":{port}") and r[2].endswith(":0")}
+    found: list[int] = []
+
+    def visit(hwnd: int, _: Any) -> None:
+        # The class name pystray gives its window: our icon name, a number, "SystemTrayIcon".
+        name = win32gui.GetClassName(hwnd)
+        if name.startswith(AUTOSTART_NAME) and name.endswith("SystemTrayIcon"):
+            if win32process.GetWindowThreadProcessId(hwnd)[1] in pids:
+                found.append(hwnd)
+
+    win32gui.EnumWindows(visit, None)
+    if not found:
+        return None
+    process = win32api.OpenProcess(0x1000, False, win32process.GetWindowThreadProcessId(found[0])[1])  # query only
+    try:
+        return found, Path(win32process.GetModuleFileNameEx(process, 0))
+    finally:
+        process.Close()
+
+
+def take_over(port: int) -> bool:
+    """Another copy already runs: offer to replace it when it is a different file, such as an older download."""
+    try:
+        running = running_copy(port)
+    except Exception:  # not worth failing the start; the plain message still helps
+        running = None
+    if not running or not IS_FROZEN or running[1] == Path(sys.executable):
+        show_message("程式已經在執行，請看右下角系統匣的圖示。")
+        return False
+    windows, exe = running
+    question = (
+        f"另一個檔案正在執行：\n{exe}\n\n要關掉它，改用這個檔案（v{__version__}）嗎？\n{sys.executable}\n\n"
+        "對話和設定會保留。如果 AI 正在修改檔案，請先等它完成。"
+    )
+    if ctypes.windll.user32.MessageBoxW(None, question, APP_NAME, 0x10024) != 6:  # yes/no, question, in front; 6 = yes
+        return False
+    import win32gui
+    from pystray._util.win32 import WM_STOP
+
+    for window in windows:  # the icon has two and only one of them listens; the effect is that of its menu item 「結束」
+        win32gui.PostMessage(window, WM_STOP, 0, 0)
+    deadline = time.monotonic() + 20
+    while not is_first_instance(port):
+        if time.monotonic() > deadline:
+            show_message("舊的程式沒有關閉。請右鍵點系統匣的圖示，選「結束」，再打開這個檔案。", error=True)
+            return False
+        time.sleep(0.2)
+    if has_autostart():
+        set_autostart(True)  # it still names the other file
+    return True
 
 
 def show_message(message: str, error: bool = False) -> None:
@@ -125,6 +191,16 @@ def autostart_command() -> str:
     if IS_FROZEN:
         return f'"{exe}" --quiet'
     return f'"{Path(sys.executable).with_name("pythonw.exe")}" "{Path(__file__).resolve()}" --quiet'
+
+
+def has_autostart() -> bool:
+    import winreg
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
+            return bool(winreg.QueryValueEx(key, AUTOSTART_NAME)[0])
+    except OSError:
+        return False
 
 
 def is_autostart_enabled() -> bool:
@@ -366,9 +442,7 @@ def main() -> None:
     args = parser.parse_args()
 
     port = args.port or load_config().port
-    if not is_first_instance(port):
-        if not args.quiet:
-            show_message("程式已經在執行，請看右下角系統匣的圖示。")
+    if not is_first_instance(port) and (args.quiet or not take_over(port)):
         return
 
     runner = ServerRunner(args.host, args.port)

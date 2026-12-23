@@ -1642,7 +1642,7 @@ def _goto_sync(slide_index: int, pres_name: str | None = None) -> dict[str, Any]
     try:
         import win32gui
 
-        win32gui.SetForegroundWindow(int(window.HWND))
+        win32gui.SetForegroundWindow(win32gui.FindWindow("PPTFrameClass", None))  # the topmost, so the one just activated
     except Exception:
         pass  # Windows may refuse focus changes; the slide is shown all the same
     return {"name": str(pres.Name), "slide_index": int(slide_index)}

@@ -101,9 +101,10 @@
 
   /* Office status bar */
   .status-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; padding: 6px 10px; border-bottom: 1px solid var(--border); background: var(--bg-2); font-size: 11px; color: var(--text-2); }
-  .badges { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; min-width: 0; flex: 1; }
+  .badges { display: flex; gap: 6px; align-items: center; min-width: 0; flex: 1; }
   .status-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
-  .badge { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 999px; background: var(--bg-3); border: 1px solid var(--border); max-width: min(240px, 100%); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .badge { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 999px; background: var(--bg-3); border: 1px solid var(--border); max-width: 100%; min-width: 0; white-space: nowrap; }
+  .badge-text { overflow: hidden; text-overflow: ellipsis; }
   .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-muted); flex-shrink: 0; }
   .dot.ok { background: var(--ok); }
   .sel-preview { font-family: var(--mono); color: var(--text-muted); font-size: 10px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -305,7 +306,7 @@
       </div>
     </div>
     <div class="footer">
-      <div id="statsFooter">↑0 ↓0</div>
+      <div style="white-space:nowrap;"><span title="Toolmen Office Agent 的版本">v{{VERSION}}</span> <span id="statsFooter">↑0 ↓0</span></div>
       <div id="modelFooter" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">—</div>
     </div>
   </div>
@@ -700,10 +701,10 @@
     const x = status.excel || {};
     const own = { word: w, powerpoint: p, excel: x }[state.host];
     const file = state.doc?.name || (own.running ? "開啟中(無檔)" : "未開啟");
-    badges.push(`<span class="badge" title="${escHtml(state.doc?.path || file)}"><span class="dot ${own.running ? "ok" : ""}"></span>${HOST_LABELS[state.host]}: ${escHtml(file)}</span>`);
+    badges.push(`<span class="badge" title="${escHtml(state.doc?.path || file)}"><span class="dot ${own.running ? "ok" : ""}"></span><span class="badge-text">${escHtml(file)}</span></span>`);
     const drv = status.active_driver || "com";
     const jsCnt = (status.officejs_clients || []).length;
-    badges.push(`<span class="badge" title="Active Office driver">${drv === "officejs" ? `Office.js${jsCnt ? ` (${jsCnt})` : " (未連線)"}` : "COM"}</span>`);
+    if (drv === "officejs" && !jsCnt) badges.push(`<span class="badge" style="flex-shrink:0;">未連線</span>`);
     $("officeBadges").innerHTML = badges.join("");
 
     const tcBtn = $("btnTrackChanges");

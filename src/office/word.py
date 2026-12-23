@@ -249,13 +249,22 @@ def _find_style(doc: Any, name: str) -> Any | None:
         return None
 
 
+def _unused(app: Any) -> Any:
+    """The active document if it is new and still empty, so that asking twice does not pile up blank files."""
+    if not app.Documents.Count:
+        return None
+    doc = app.ActiveDocument
+    empty = not doc.Path and doc.Content.End <= 1 and not doc.Shapes.Count and doc.Saved
+    return doc if empty else None
+
+
 def _word_open_or_new_sync(path: str | None = None) -> dict[str, Any]:
     app, launched = get_or_launch_app("Word.Application")
     if path:
         abs_path = os.path.abspath(str(safe_resolve_path(path, must_exist=True)))
         doc = app.Documents.Open(abs_path)
     else:
-        doc = app.Documents.Add()
+        doc = _unused(app) or app.Documents.Add()
     app.Visible = True
     try:
         app.Activate()

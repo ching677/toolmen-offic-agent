@@ -99,7 +99,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     # --- Word COM ---
     _fn(
         "word_open_or_new",
-        "Open a .docx file from uploads/ or workspace/, or create a new document, blank or from a saved template, in visible Word.",
+        "Open a .docx file from uploads/ or workspace/, or create a new document, blank or from a saved template, in visible Word. Only when the user wants a new or another file, or none is open; otherwise edit the open one. Once per task.",
         {"path": {"type": "string"}, "template": {"type": "string", "description": "Template file name, for a new document"}},
     ),
     _fn(
@@ -380,7 +380,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     # --- PowerPoint COM ---
     _fn(
         "ppt_open_or_new",
-        "Open a .pptx file from uploads/ or workspace/, or create a new presentation, blank or from a saved template, in visible PowerPoint.",
+        "Open a .pptx file from uploads/ or workspace/, or create a new presentation, blank or from a saved template, in visible PowerPoint. Only when the user wants a new or another file, or none is open; otherwise edit the open one. Once per task.",
         {"path": {"type": "string"}, "template": {"type": "string", "description": "Template file name, for a new presentation"}},
     ),
     _fn(
@@ -562,7 +562,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     # --- Excel COM ---
     _fn(
         "excel_open_or_new",
-        "Open an .xlsx file from uploads/ or workspace/ or create a new workbook in visible Excel.",
+        "Open an .xlsx file from uploads/ or workspace/ or create a new workbook in visible Excel. Only when the user wants a new or another file, or none is open; otherwise edit the open one. Once per task.",
         {"path": {"type": "string"}},
     ),
     _fn(

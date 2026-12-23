@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import ctypes
 import json
 import socket
 import threading
@@ -392,6 +393,22 @@ def test_server_runner_reports_busy_port():
         busy.listen()
         with pytest.raises(RuntimeError, match="port"):
             tray.ServerRunner("127.0.0.1", busy.getsockname()[1]).start("false")
+
+
+def test_only_one_copy_per_port_and_the_port_frees_again():
+    port = _free_port()
+    assert tray.is_first_instance(port)
+    mine = tray._mutex_handle
+    assert not tray.is_first_instance(port) and tray._mutex_handle is None
+    ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(mine))
+    assert tray.is_first_instance(port)
+    ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(tray._mutex_handle))
+    assert tray.running_copy(port) is None
+
+
+def test_page_names_its_version():
+    page = TestClient(app, base_url="http://127.0.0.1:8765").get("/?host=word").text
+    assert f"v{tray.__version__}</span>" in page and "{{VERSION}}" not in page
 
 
 def test_tray_urls():

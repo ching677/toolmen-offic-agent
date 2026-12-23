@@ -85,6 +85,18 @@ def test_stop_while_waiting_runs_nothing(run):  # noqa: F811
     assert "not run" in session["messages"][-1]["tool_calls"][0]["result"]
 
 
+def test_opening_a_file_always_asks_in_a_sidebar(run):  # noqa: F811
+    opening = lambda **a: call(name="word_open_or_new", arguments=json.dumps(a))  # noqa: E731
+    session = chat()
+    during = answer(session, "deny")
+    run(session, "做履歷", opening(), text("ok"), during=during)
+    assert [c["title"] for c in during.asked] == ["開一個新的 Word 檔案"] and run.executed == []
+    during = answer(session, "always")
+    run(session, "開", opening(path="uploads/a.docx"), opening(template="學校"), text("ok"), during=during)
+    assert [(c["title"], c["lines"]) for c in during.asked] == [("打開 Word 檔案", ["uploads/a.docx"])] and len(run.executed) == 2
+    assert permissions.approval("word_open_or_new", {}, None, {}, ask=True) is None  # no sidebar, no one to ask
+
+
 def test_every_tool_is_labelled_and_described():
     for name in (s["function"]["name"] for s in permissions.TOOL_SCHEMAS):
         assert permissions.describe(name, {})["title"]

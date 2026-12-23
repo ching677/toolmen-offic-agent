@@ -219,7 +219,8 @@ async def index(host: str = "") -> HTMLResponse:
     # Office caches scripts; after an update a stale driver would not match this page.
     version = int((STATIC_DIR / "officejs-driver.js").stat().st_mtime)
     html = html_file.read_text(encoding="utf-8")
-    return HTMLResponse(html.replace("officejs-driver.js", f"officejs-driver.js?v={version}", 1))
+    html = html.replace("officejs-driver.js", f"officejs-driver.js?v={version}", 1)
+    return HTMLResponse(html.replace("{{VERSION}}", __version__))
 
 
 @app.get("/commands.html", response_class=HTMLResponse)

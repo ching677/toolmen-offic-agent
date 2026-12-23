@@ -850,3 +850,13 @@ def test_headings_for_mentions(new_doc):
     for i in (1, 3):
         on(name, lambda d, i=i: setattr(d.Paragraphs(i), "Style", d.Styles(-2)))
     assert [p["insert"] for p in places.listing("word", name)] == ["@標題「第一章」", "@標題「方法」"]
+
+
+def test_new_file_twice_gives_one_blank_document(new_doc):
+    first = word.word_open_or_new()["name"]
+    new_doc.names.append(first)
+    assert word.word_open_or_new()["name"] == first
+    on(first, lambda d: setattr(d.Content, "Text", "寫了內容"))
+    second = word.word_open_or_new()["name"]
+    new_doc.names.append(second)
+    assert second != first

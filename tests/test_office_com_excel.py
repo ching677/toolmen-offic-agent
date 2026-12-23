@@ -619,3 +619,15 @@ def test_search_finds_typed_text_results_and_hidden_rows(book):
     assert cells("apple", match_case=True) == ["A1", "A4"]
     assert cells("42") == ["A3"] == cells("40+2")
     assert cells("沒有") == [] and cells("apple", max_results=2) == ["A1", "A2"]
+
+
+def test_new_file_twice_gives_one_blank_workbook(excel_app):
+    name = excel.excel_open_or_new()["name"]
+    try:
+        assert excel.excel_open_or_new()["name"] == name
+        run_com(lambda: setattr(excel_app["app"].Workbooks(name).Worksheets(1).Range("B2"), "Value", 1))
+        other = excel.excel_open_or_new()["name"]
+        assert other != name
+        run_com(lambda: excel_app["app"].Workbooks(other).Close(False))
+    finally:
+        run_com(lambda: excel_app["app"].Workbooks(name).Close(False))

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import uuid
 import zipfile
 from pathlib import Path
@@ -9,11 +10,11 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from src import config
+from src import config, tool_registry
 from src.com_worker import run_com
 from src.config import UPLOADS_DIR
 from src.office import ppt_design as ppt
-from src.office import places, ppt_icons, selection, templates
+from src.office import places, powerpoint, ppt_icons, selection, templates
 from src.office.common import get_active_app, get_or_launch_app
 
 TITLE_SLIDE, TITLE_AND_CONTENT, TWO_CONTENT, TITLE_ONLY, PICTURE = 0, 1, 3, 5, 8  # PowerPoint's built-in template
@@ -23,6 +24,47 @@ def _open_decks(app):
     return {(str(p.FullName), int(p.Saved)) for p in app.Presentations}
 
 
+def test_new_presentation_in_a_real_window():
+    """The other tests use decks without a window. This one runs first, and only when nobody is using PowerPoint."""
+    if run_com(lambda: get_active_app("PowerPoint.Application") is not None):
+        pytest.skip("PowerPoint is in use")
+
+    def run(tool, **args):
+        out = tool_registry.execute_tool(tool, args)
+        assert not out["is_error"], (tool, out["text"])
+        return json.loads(out["text"])
+
+    try:
+        name = run("ppt_open_or_new")["name"]
+        assert run("ppt_open_or_new")["name"] == name  # still blank
+        for tool in ("ppt_get_info", "ppt_read_template"):
+            run(tool, pres_name=name)
+        run("ppt_add_slides", pres_name=name, slides=[{"layout": 0, "placeholders": [{"type": "title", "text": "真的視窗"}]}])
+        run("ppt_manage_slides", action="add", layout_index=1, pres_name=name)  # PowerPoint may have renamed it by now
+        assert run("ppt_get_info", pres_name=name)["slide_count"] == 2
+        run("ppt_verify_slides", pres_name=name)
+        run("ppt_screenshot", pres_name=name, slide_indices=[0])
+        assert ppt.goto(1, name)["slide_index"] == 1
+        assert run_com(lambda: get_active_app("PowerPoint.Application").ActiveWindow.View.Slide.SlideIndex) == 2
+        second = run("ppt_open_or_new")["name"]
+        assert second != name and run("ppt_get_info", pres_name=second)["slide_count"] == 0
+        missing = tool_registry.execute_tool("ppt_get_info", {"pres_name": "沒有這個"})
+        assert missing["is_error"] and second in missing["text"]
+    finally:
+        run_com(_close_own_decks)
+
+
+def _close_own_decks():
+    app = get_active_app("PowerPoint.Application")
+    for i in range(app.Presentations.Count, 0, -1):
+        pres = app.Presentations(i)
+        if not pres.Path:
+            pres.Saved = -1
+            pres.Close()
+    if not app.Presentations.Count:
+        app.Quit()
+
+
 @pytest.fixture(scope="module")
 def deck():
     state = {}
@@ -30,7 +72,8 @@ def deck():
     def start():
         app, state["launched"] = get_or_launch_app("PowerPoint.Application")
         state["before"] = _open_decks(app)
-        state["pres"] = app.Presentations.Add(0)  # no window
+        # No window beside someone's own work. PowerPoint without any window cannot make charts, so show it when it is ours.
+        state["pres"] = app.Presentations.Add(-1 if state["launched"] else 0)
         return str(state["pres"].Name)
 
     def stop():
@@ -248,7 +291,9 @@ def test_overflow_is_reported(deck):
         slides=[{"layout": TITLE_AND_CONTENT, "placeholders": [{"type": "body", "paragraphs": ["很長的說明文字" * 10] * 12}]}],
         pres_name=deck[1],
     )
-    assert "shorten" in r["slides"][0]["warnings"][0]
+    # With a window PowerPoint shrinks the text by itself; without one it runs over and must be reported.
+    size = _on(deck, r["slide_indices"][0], lambda s: s.Shapes(1).TextFrame.TextRange.Font.Size)
+    assert size < 14 or "shorten" in r["slides"][0]["warnings"][0]
 
 
 # --- Shapes ---
@@ -441,10 +486,14 @@ def test_diagram_placement(deck):
 # --- Not tools ---
 
 
-def test_goto_without_window(deck, slide):
-    """Showing the slide needs a visible window, which these tests must not open; only the checks run here."""
-    with pytest.raises(RuntimeError, match="no window"):
-        ppt.goto(slide, pres_name=deck[1])
+def test_goto_without_window(deck):
+    pres = run_com(lambda: get_active_app("PowerPoint.Application").Presentations.Add(0))
+    try:
+        name = run_com(lambda: pres.Slides.AddSlide(1, pres.SlideMaster.CustomLayouts(7)) and str(pres.Name))
+        with pytest.raises(RuntimeError, match="no window"):
+            ppt.goto(0, pres_name=name)
+    finally:
+        run_com(lambda: (setattr(pres, "Saved", -1), pres.Close()))
     with pytest.raises(ValueError, match="out of range"):
         ppt.goto(999, pres_name=deck[1])
 
@@ -570,3 +619,17 @@ def test_icon_falls_back_to_png(deck, slide, tmp_path):
     Image.new("RGBA", (40, 40), (0, 0, 0, 0)).save(good)
     out = run_com(ppt_icons._insert_sync, [str(bad), str(good)], "x", "x", slide, (0, 0, 40, 40), deck[1])
     assert out["format"] == "png"
+
+
+def test_only_an_untouched_new_presentation_is_reused():
+    app = run_com(get_active_app, "PowerPoint.Application")
+    pres = run_com(lambda: app.Presentations.Add(0))
+    try:
+        unused = lambda: run_com(lambda: powerpoint._is_unused(pres))  # noqa: E731
+        assert unused()
+        run_com(lambda: pres.Slides.AddSlide(1, pres.SlideMaster.CustomLayouts(1)) and None)
+        assert unused()
+        run_com(lambda: setattr(pres.Slides(1).Shapes(1).TextFrame.TextRange, "Text", "標題"))
+        assert not unused()
+    finally:
+        run_com(lambda: (setattr(pres, "Saved", -1), pres.Close()))

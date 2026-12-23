@@ -22,6 +22,7 @@ PP_ALIGN_NAMES = {1: "left", 2: "center", 3: "right", 4: "justify"}
 
 PP_LAYOUT_BLANK = 12
 MSO_TRUE = -1
+MSO_PLACEHOLDER = 14
 MSO_FALSE = 0
 MSO_TEXT_ORIENTATION_HORIZONTAL = 1
 MSO_SHAPE_RECTANGLE = 1
@@ -39,12 +40,8 @@ XL_CHART_TYPES = {
 }
 
 
-# PowerPoint renames an unsaved presentation after its first title, so remember the window behind each name.
-_unsaved: dict[str, int] = {}
-
-
-def _window_of(pres: Any) -> int:
-    return int(pres.Windows(1).HWND) if pres.Windows.Count else 0
+# PowerPoint renames an unsaved presentation after its first title. For each such name: what was open when it was last seen.
+_unsaved: dict[str, set[str]] = {}
 
 
 def _get_ppt_and_pres(pres_name: str | None = None) -> tuple[Any, Any]:
@@ -57,18 +54,18 @@ def _get_ppt_and_pres(pres_name: str | None = None) -> tuple[Any, Any]:
         raise RuntimeError("PowerPoint is running but no presentation is open.")
     if pres_name:
         target = pres_name.strip().lower()
-        for i in range(1, app.Presentations.Count + 1):
-            p = app.Presentations(i)
+        decks = [app.Presentations(i) for i in range(1, app.Presentations.Count + 1)]
+        names = {str(p.Name).lower() for p in decks}
+        for p in decks:
             if p.Name.lower() == target or str(getattr(p, "FullName", "")).lower() == target:
                 if not p.Path:
-                    _unsaved[target] = _window_of(p)
+                    _unsaved[target] = names
                 return app, p
         if target in _unsaved:
-            decks = [app.Presentations(i) for i in range(1, app.Presentations.Count + 1)]
-            renamed = [p for p in decks if _window_of(p) == _unsaved[target]]
+            renamed = [p for p in decks if not p.Path and p.Name.lower() not in _unsaved[target]]
             if len(renamed) == 1:
                 return app, renamed[0]
-        raise FileNotFoundError(f"PowerPoint presentation not open: {pres_name}")
+        raise FileNotFoundError(f"PowerPoint presentation not open: {pres_name}. Open now: {', '.join(str(p.Name) for p in decks)}")
     return app, app.ActivePresentation
 
 
@@ -138,13 +135,28 @@ def _find_shape(
     raise ValueError("Provide shape_index, shape_name, or shape_path")
 
 
+def _is_unused(pres: Any) -> bool:
+    """A new presentation with nothing on it yet; asking for a new file twice must not pile up blank ones."""
+    if pres.Path or pres.Slides.Count > 1:
+        return False
+    return all(
+        sh.Type == MSO_PLACEHOLDER and sh.HasTextFrame and not sh.TextFrame.HasText
+        for slide in pres.Slides
+        for sh in slide.Shapes
+    )
+
+
 def _ppt_open_or_new_sync(path: str | None = None) -> dict[str, Any]:
     app, launched = get_or_launch_app("PowerPoint.Application")
     if path:
         abs_path = os.path.abspath(str(safe_resolve_path(path, must_exist=True)))
         pres = app.Presentations.Open(abs_path)
     else:
-        pres = app.Presentations.Add(MSO_TRUE)
+        try:
+            active = app.ActivePresentation
+        except Exception:  # no window
+            active = None
+        pres = active if active is not None and _is_unused(active) else app.Presentations.Add(MSO_TRUE)
     app.Visible = MSO_TRUE
     return {
         "name": pres.Name,
