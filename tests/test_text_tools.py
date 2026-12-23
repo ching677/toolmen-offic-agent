@@ -139,7 +139,7 @@ def reply(monkeypatch, status=200, tag=""):
 
 
 def test_update_check(monkeypatch):
-    for tag, want in (("v99.0.0", "99.0.0"), (f"v{__version__}", None), ("v0.4.1", None), ("v0.10.0", "0.10.0")):
+    for tag, want in (("v99.0.0", "99.0.0"), (f"v{__version__}", None), ("v0.4.1", None), ("v99.10.0", "99.10.0")):
         reply(monkeypatch, tag=tag)
         assert updates.newer_version() == want
     reply(monkeypatch, status=404)

@@ -62,6 +62,8 @@ def risk(name: str, args: dict[str, Any]) -> str | None:
         cells = sum(len(row) for row in args.get("values") or args.get("cells") or [] if isinstance(row, list))
         if cells >= MANY_CELLS:
             return f"一次覆蓋 {cells} 個儲存格"
+    if name.endswith("_save") and args.get("overwrite"):
+        return "取代已經存在的檔案"
     if name == "excel_import_csv" and args.get("allow_overwrite"):
         return "匯入的資料會覆蓋已經有內容的儲存格"
     return None
@@ -146,6 +148,14 @@ _LABELS = {
     "ppt_diagram": "加入圖解",
     "ppt_add_icon": "加入圖示",
     "save_skill": "存成技能",
+    "word_save": "檔案",
+    "ppt_save": "檔案",
+    "excel_save": "檔案",
+    "word_hyperlinks": "超連結",
+    "ppt_hyperlinks": "超連結",
+    "excel_hyperlinks": "超連結",
+    "word_breaks": "分頁與分節",
+    "ppt_import_slides": "從別的簡報帶入投影片",
     "excel_set_cell_range": "寫入儲存格",
     "excel_clear_range": "清除儲存格",
     "excel_copy_to": "複製範圍",
@@ -183,6 +193,10 @@ _ACTIONS = {
     "delete_cols": "刪除欄",
     "insert_rows": "插入列",
     "insert_cols": "插入欄",
+    "save": "存檔",
+    "save_copy": "另存一份",
+    "export_pdf": "匯出 PDF",
+    "isolate": "獨立成一節",
 }
 _HIDDEN = {"action", "doc_name", "pres_name", "workbook_name", "document", "app_name", "allow_overwrite"}
 
