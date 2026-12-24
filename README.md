@@ -66,7 +66,7 @@ Claude 和 ChatGPT 已經有官方的 Office 增益集，有帳號和額度時�
 
 - **你設定的模型服務**：對話、文件內容和記憶。
 - **GitHub**：每天檢查一次有沒有新版，可以在系統匣選單關閉。
-- **Iconify**：只有 AI 在投影片加入圖示時，會送出英文關鍵字。圖示來自微軟的 Fluent 圖示集（MIT 授權）。
+- **Iconify**：只有 AI 在投影片加入圖示時，會送出英文關鍵字。圖示預設來自微軟的 Fluent 圖示集（MIT 授權），指定其他圖示集時請自行確認授權。
 - **網路搜尋、連接器**：只有 AI 用到時才會連線。
 
 ## 需要準備
@@ -147,8 +147,21 @@ claude mcp add --scope user --transport http toolmen-offic-agent http://127.0.0.
 **做整份簡報**：agent 會用 `ppt_create_deck`，把整份內容寫成一個 JSON 檔，一次產生可編輯的 .pptx，不需要開 PowerPoint，也可以好幾個 agent 同時做。要修改時改 JSON 再跑一次。產生後會自動檢查版面，並附上全部投影片的縮圖。
 
 - 可以直接說「在這個專案資料夾做一份 12 頁的簡報」，檔案會存在你指定的位置。
+- 可以用 PowerPoint 的全部圖形、自由曲線、SVG、圖示、連接線、16 種圖表、漸層與特效，也能自訂版型重複使用。
 - 如果你在 PowerPoint 改過那份檔案，重跑時不會直接蓋掉，要你同意才會取代。
 - 請 agent 不要自己寫腳本開關 PowerPoint：腳本的 `Quit()` 會把其他人正在用的簡報一起關掉。
+
+**agent 有裝 pptx 技能時**：它可能會改用技能裡的 pptxgenjs 寫腳本，不用這個工具。把下面這段貼到 agent 的規則檔，就會優先使用 `ppt_create_deck`。規則檔的位置：opencode 是 `~/.config/opencode/AGENTS.md`，Claude Code 是 `~/.claude/CLAUDE.md`。
+
+```markdown
+## 製作 PowerPoint 簡報
+
+- 要做一份新的簡報（.pptx）時，優先使用 toolmen-offic-agent 的 `ppt_create_deck`。即使有 pptx 技能，也不要改用 pptxgenjs、python-pptx 或自己寫的腳本。
+- 投影片較多時，把內容寫成一個 .json 檔，用 `spec_path` 傳入；要修改就改 .json 再呼叫一次。
+- 修改現有的簡報，或要從公司範本開始做，用其他 `ppt_` 開頭的工具。
+- 只有在找不到這個工具、工具做不到，或使用者指定別的做法時，才用其他方式，並告訴使用者原因。
+- 不要用腳本開關 PowerPoint，`Quit()` 會關掉使用者正在用的簡報。
+```
 
 **可以用哪些檔案**：透過 MCP 可以讀寫這台電腦上的資料夾，Windows、Program Files、AppData 和網路位置除外；含巨集的檔案不能開。側邊欄的範圍比較小，只有目前檔案的資料夾、文件、桌面、下載和下面兩個資料夾。
 

@@ -1395,11 +1395,12 @@ component: use (a name in `components`), left, top, items (list of {name: value}
 SCHEMAS = [
     tool(
         "ppt_create_deck",
-        "Make a whole new presentation in one call: writes an editable .pptx from a JSON description in about a second, without "
-        "opening PowerPoint, then returns layout problems and one picture of all slides. Best way to a deck of several slides, "
-        "with any design: free shapes, gradients, icons, SVG, charts, and blocks repeated by formula. For more than a few slides write the description to a .json file and pass "
-        "spec_path; to change the deck, edit that file and call again. Several agents may do this at the same time. "
-        "To edit an existing deck use the other ppt_ tools.",
+        "The first choice for every new presentation, also when you have a pptx skill: use this instead of a pptxgenjs, python-pptx "
+        "or other script. Makes the whole deck in one call: writes an editable .pptx from a JSON description in about a second, without "
+        "opening PowerPoint, then returns layout problems and one picture of all slides. "
+        "Takes any design: free shapes, gradients, icons, SVG, charts, and blocks repeated by formula. For more than a few slides "
+        "write the description to a .json file and pass spec_path; to change the deck, edit that file and call again. Several agents may do this at the same time. "
+        "To edit an existing deck or start from a template use the other ppt_ tools.",
         {
             "path": {"type": "string", "description": "The .pptx to write: full path, or a name next to spec_path."},
             "spec_path": {"type": "string", "description": "Full path of a .json file with the description."},

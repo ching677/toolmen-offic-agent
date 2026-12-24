@@ -12,7 +12,7 @@ import pytest
 from PIL import Image
 from pptx import Presentation
 
-from src import config, tool_registry
+from src import config, mcp_mount, tool_registry
 from src.config import AppConfig, safe_resolve_path
 from src.office import deck_parts, files, ppt_deck, ppt_icons
 from src.scope import tools_for_host
@@ -162,6 +162,10 @@ def test_only_mcp_offers_it():
     cfg = AppConfig(driver_mode="com")
     offered = {s["function"]["name"] for s in tools_for_host("powerpoint", cfg)}
     assert "ppt_add_slides" in offered and name not in offered
+    # Agents often have a pptx skill that writes scripts; both texts they read must put this tool first.
+    for text in (mcp_mount.mcp_server.instructions, ppt_deck.SCHEMAS[0]["function"]["description"]):
+        assert name in text or "first choice" in text
+        assert "pptx skill" in text and "pptxgenjs" in text
 
 
 def test_a_call_over_mcp_may_use_any_folder(tmp_path):
